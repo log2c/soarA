@@ -23,7 +23,7 @@ impl SingleInstance {
 
     /// Ok(None) 仅表示另一进程持有锁；其他错误均为 Err。
     pub fn try_acquire(path: impl AsRef<Path>) -> Result<Option<Self>> {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let path = path.as_ref();
             if path.file_name().is_none() {
@@ -34,7 +34,7 @@ impl SingleInstance {
             }
             let mut options = OpenOptions::new();
             options.read(true).write(true).create(true).truncate(false);
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 options
@@ -64,7 +64,7 @@ impl SingleInstance {
                 path: path.to_path_buf(),
             }))
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = path;
             Err(Error::unsupported("single-instance desktop lock"))
@@ -76,7 +76,7 @@ impl SingleInstance {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", windows)))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 mod tests {
     use super::*;
     #[test]

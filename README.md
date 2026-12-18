@@ -20,7 +20,7 @@
 
 </div>
 
-soarA 是面向 macOS、Windows 和 Linux 的 Ratatui 终端看盘工具：自选行情、分组、大盘、分时与 K 线、提醒、Gist 同步和设置都在同一终端界面中完成。配置保存在平台配置目录的 `config.toml`，自选保存在 `~/.soarA/watchlist.yaml`。
+soarA 是面向 macOS、Windows 和 Linux（amd64）的 Ratatui 终端看盘工具：自选行情、分组、大盘、分时与 K 线、提醒、Gist 同步和设置都在同一终端界面中完成。配置保存在平台配置目录的 `config.toml`，自选保存在 `~/.soarA/watchlist.yaml`。
 
 ## 界面预览
 
@@ -78,6 +78,7 @@ cargo test --workspace --locked
 cargo build -p soara --release --locked
 bash scripts/package-macos.sh arm64
 pwsh -File scripts/package-windows.ps1
+bash scripts/package-linux.sh x86_64
 ```
 
 打包产物位于 `target/package/`。

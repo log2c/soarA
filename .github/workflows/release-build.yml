@@ -49,6 +49,10 @@ jobs:
             arch: x86_64
             target: x86_64-pc-windows-msvc
             package_platform: windows
+          - os: ubuntu-24.04
+            arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            package_platform: linux
     runs-on: ${{ matrix.os }}
     env:
       SOARA_TAG: ${{ needs.resolve-release.outputs.tag }}
@@ -64,6 +68,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config zip
       # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建，
       # 避免 debug 依赖把 release 缓存撑大、拖慢发布。
       - name: Format check
@@ -73,6 +82,9 @@ jobs:
       - name: Package macOS
         if: runner.os == 'macOS'
         run: bash scripts/package-macos.sh '${{ matrix.arch }}' --no-build
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: bash scripts/package-linux.sh '${{ matrix.arch }}' --no-build
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh

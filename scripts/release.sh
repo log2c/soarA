@@ -46,10 +46,10 @@ case "${1:-}" in
     [[ "$TAG" == "$EXPECTED_TAG" ]] || die 'Tag does not match the workspace version'
     [[ "$(git rev-parse HEAD)" == "$SHA" ]] || die 'Publishing checkout differs from build commit'
     directory="${ASSET_DIR:?}"
-    names=("SoarA-macos-release-$TAG-arm64.zip" "SoarA-windows-release-$TAG-x86_64.zip")
+    names=("SoarA-linux-release-$TAG-x86_64.zip" "SoarA-macos-release-$TAG-arm64.zip" "SoarA-windows-release-$TAG-x86_64.zip")
     shopt -s nullglob
     archives=("$directory"/*.zip)
-    [[ "${#archives[@]}" -eq 2 ]] || die 'Expected exactly two platform ZIPs'
+    [[ "${#archives[@]}" -eq 3 ]] || die 'Expected exactly three platform ZIPs'
     for name in "${names[@]}"; do [[ -s "$directory/$name" ]] || die "Missing or empty asset: $name"; done
     check_remote_tag
     # A failed API query is fatal, rather than interpreted as a missing release.

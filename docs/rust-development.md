@@ -4,7 +4,7 @@
 
 固定 Rust 1.100.0，edition 2024；终端界面使用 Ratatui/Crossterm，依赖由 `Cargo.lock` 锁定。`rust-toolchain.toml` 与 `Cargo.lock` 随项目提交。
 
-macOS 需要 Command Line Tools；Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。无需 GPU、Metal 或桌面 UI toolkit。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端；终端字体应覆盖中文与方框绘图字符。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64；Linux 可从源码构建。
+macOS 需要 Command Line Tools；Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。无需 GPU、Metal 或桌面 UI toolkit。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端；终端字体应覆盖中文与方框绘图字符。当前发布构建目标为 macOS arm64、Windows x86_64 与 Linux amd64（x86_64）；Linux 运行需要支持 Unicode 与 ANSI 转义序列的交互式终端，系统打开链接/目录使用 `xdg-open`。
 
 全平台默认页面快捷键为 `F1`–`F10`，可在“样式 → 页面快捷键修饰键”中改用 `Alt+数字` 或 `Ctrl+Alt+数字`。终端或系统可能截获功能键，需要系统设置或 `Fn` 键配合；`Alt+数字` 在 Terminal.app 中依赖“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。字体、字号、窗口大小和透明度由终端设置控制。终端启用鼠标捕获以支持点击操作。
 
@@ -86,7 +86,13 @@ bash scripts/package-macos.sh x86_64
 pwsh -File scripts/package-windows.ps1
 ```
 
-脚本只生成本地产物，未运行发布或上传。macOS `.app` 使用启动器在 Terminal.app 中运行 TUI，不打开原生桌面窗口；默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
+Linux amd64 包在 Linux 上构建：
+
+```sh
+bash scripts/package-linux.sh x86_64
+```
+
+脚本只生成本地产物，未运行发布或上传。Linux 包解压后为 `SoarA/soara`，ZIP 同时支持应用内自动更新。macOS `.app` 使用启动器在 Terminal.app 中运行 TUI，不打开原生桌面窗口；默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
 
 ## 发布
 
@@ -94,7 +100,7 @@ pwsh -File scripts/package-windows.ps1
 
 推荐流程：提升版本后先推送分支，再用开发者账号推送 annotated 标签，由标签推送触发工作流（`resolve` 会校验标签与提交一致）。`create-release` 任务里的 `GITHUB_TOKEN` 属于 GitHub App，当构建提交不是分支最新提交且其后的提交改过 `.github/workflows/` 时，App 无法创建指向该提交的标签（会报 `refusing to allow a GitHub App to create or update workflow ... without workflows permission`）；因此不要依赖手动运行来补建标签，先推标签最稳妥。
 
-两个平台固定构建该提交；发布前再次检查标签，缺失时创建 annotated 标签，然后创建 Release 并上传两个 ZIP。附件同名且 SHA-256 相同则视为成功，内容不同则失败；Release 先以 draft 创建，确认资产齐全后公开。发布新版本需先提升 `Cargo.toml` 版本（同步 `Cargo.lock`），在根目录 `CHANGELOG.md` 添加对应 `## <版本>` 小节，再推送分支和 annotated 标签。发布脚本只将当前版本小节作为 Release notes；缺少时使用 GitHub 自动生成 notes。已发布版本不能复用。
+三个平台（macOS arm64、Windows x86_64、Linux amd64）固定构建该提交；发布前再次检查标签，缺失时创建 annotated 标签，然后创建 Release 并上传三个 ZIP。附件同名且 SHA-256 相同则视为成功，内容不同则失败；Release 先以 draft 创建，确认资产齐全后公开。发布新版本需先提升 `Cargo.toml` 版本（同步 `Cargo.lock`），在根目录 `CHANGELOG.md` 添加对应 `## <版本>` 小节，再推送分支和 annotated 标签。发布脚本只将当前版本小节作为 Release notes；缺少时使用 GitHub 自动生成 notes。已发布版本不能复用。
 
 ## 终端验收
 

@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -53,11 +55,15 @@ pub fn current_application_bundle(executable: impl AsRef<Path>) -> Result<PathBu
     {
         macos::bundle_path(&executable)
     }
+    #[cfg(target_os = "linux")]
+    {
+        linux::bundle_path(&executable)
+    }
     #[cfg(windows)]
     {
         windows::bundle_path(&executable)
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = executable;
         Err(Error::unsupported("application bundle updates"))
@@ -69,9 +75,11 @@ pub fn application_bundle_executable(bundle: impl AsRef<Path>) -> Result<PathBuf
     let bundle = require_absolute_path(bundle.as_ref(), "application bundle")?;
     #[cfg(target_os = "macos")]
     let executable = macos::bundle_executable(&bundle);
+    #[cfg(target_os = "linux")]
+    let executable = linux::bundle_executable(&bundle);
     #[cfg(windows)]
     let executable = windows::bundle_executable(&bundle);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = bundle;
         return Err(Error::unsupported("application bundle updates"));
@@ -362,7 +370,11 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
         {
             macos::bundle_executable(&target)
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::bundle_executable(&target)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = &target;
             return Err(Error::unsupported("application bundle updates"));
@@ -437,7 +449,11 @@ fn wait_for_parent(pid: u32) -> Result<()> {
     {
         macos::wait_for_process_exit(pid)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::wait_for_process_exit(pid)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         Ok(())
@@ -543,13 +559,13 @@ fn validate_url(url: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     fn write_test_executable(destination: &Path, source: &Path) {
         #[cfg(windows)]
         {
             std::fs::copy(source, destination).unwrap();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let _ = source;
             use std::os::unix::fs::PermissionsExt;
@@ -590,7 +606,7 @@ mod tests {
         assert!(unrelated.exists());
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
     fn update_helper_is_created_outside_target_bundle() {
         let root = tempfile::tempdir().unwrap();
@@ -612,7 +628,7 @@ mod tests {
         let _ = std::fs::remove_file(request.helper_path);
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
     fn update_apply_rejects_nested_staging_and_self_parent() {
         let root = tempfile::tempdir().unwrap();
@@ -643,7 +659,7 @@ mod tests {
         assert!(apply_update_and_restart(&self_parent).is_err());
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
     fn applies_staged_bundle_and_launches_updated_executable() {
         let root = tempfile::tempdir().unwrap();
@@ -663,6 +679,14 @@ mod tests {
         let (target_name, executable_rel, source_executable, parent_program, parent_args) = (
             "SoarA.app",
             "Contents/MacOS/SoarA",
+            PathBuf::from("/usr/bin/true"),
+            "/usr/bin/true",
+            Vec::<&str>::new(),
+        );
+        #[cfg(target_os = "linux")]
+        let (target_name, executable_rel, source_executable, parent_program, parent_args) = (
+            "SoarA",
+            "soara",
             PathBuf::from("/usr/bin/true"),
             "/usr/bin/true",
             Vec::<&str>::new(),
@@ -714,14 +738,18 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
     fn update_apply_child_entry() {
         let Some(root) = std::env::var_os("SOARA_UPDATE_APPLY_CHILD_ROOT").map(PathBuf::from)
         else {
             return;
         };
-        let target_name = if cfg!(windows) { "SoarA" } else { "SoarA.app" };
+        let target_name = if cfg!(target_os = "macos") {
+            "SoarA.app"
+        } else {
+            "SoarA"
+        };
         let target = root.join(target_name);
         let staged = root.join(".soara-update-test").join(target_name);
         let mut child = apply_update_and_restart(&UpdateApplyRequest {
@@ -735,7 +763,7 @@ mod tests {
         assert!(child.wait().unwrap().success());
     }
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
     fn update_apply_releases_target_working_directory_before_rename() {
         let root = tempfile::tempdir().unwrap();
@@ -755,6 +783,9 @@ mod tests {
             "Contents/MacOS/SoarA",
             PathBuf::from("/usr/bin/true"),
         );
+        #[cfg(target_os = "linux")]
+        let (target_name, executable_rel, source_executable) =
+            ("SoarA", "soara", PathBuf::from("/usr/bin/true"));
         let target = root.path().join(target_name);
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("old.txt"), b"old").unwrap();

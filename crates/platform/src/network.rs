@@ -1,6 +1,6 @@
 //! 网卡枚举和连接前接口绑定。显式选定接口的任何失败必须向上传播。
 use crate::{Error, Result};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -82,7 +82,7 @@ impl NetworkInterface {
 }
 
 pub fn interfaces() -> Result<Vec<NetworkInterface>> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let entries =
             if_addrs::get_if_addrs().map_err(|e| Error::io("enumerate network interfaces", e))?;
@@ -92,7 +92,7 @@ pub fn interfaces() -> Result<Vec<NetworkInterface>> {
             let up = entry.is_oper_up();
             #[cfg(target_os = "windows")]
             let stable_id = entry.adapter_name.clone();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let stable_id = entry.name.clone();
             let iface = grouped
                 .entry(stable_id.clone())
@@ -116,7 +116,7 @@ pub fn interfaces() -> Result<Vec<NetworkInterface>> {
                 } else {
                     iface.index = index;
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
                     iface.index = index;
                     iface.ipv6_index = index;
@@ -130,7 +130,7 @@ pub fn interfaces() -> Result<Vec<NetworkInterface>> {
         out.sort_by(|a, b| a.name.cmp(&b.name).then(a.stable_id.cmp(&b.stable_id)));
         Ok(out)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     Err(Error::unsupported("network interface enumeration"))
 }
 

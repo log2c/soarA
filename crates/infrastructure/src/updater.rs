@@ -427,7 +427,7 @@ pub const MAX_UPDATE_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 /// Extract a release archive into a unique sibling staging directory.
 ///
 /// The archive must contain exactly one supported release bundle at its root:
-/// `SoarA/` on Windows or `SoarA.app/` on macOS. Every path is checked
+/// `SoarA/` on Windows/Linux or `SoarA.app/` on macOS. Every path is checked
 /// before extraction, and all limits are applied to uncompressed bytes. The
 /// returned directory is owned by the caller and should be removed after the
 /// replacement helper has completed.
@@ -470,11 +470,13 @@ pub fn stage_update_archive_for_with_progress(
     let archive = archive.as_ref();
     let parent = staging_parent.as_ref();
     let root = match platform {
-        DesktopPlatform::Windows => "SoarA",
+        DesktopPlatform::Windows | DesktopPlatform::Linux => "SoarA",
         DesktopPlatform::MacOs => "SoarA.app",
-        DesktopPlatform::Linux => {
-            return Err(Error::Config("当前发布包仅支持 Windows 或 macOS".into()));
-        }
+    };
+    let expected_executable = match platform {
+        DesktopPlatform::Windows => format!("{root}/SoarA.exe"),
+        DesktopPlatform::MacOs => format!("{root}/Contents/MacOS/SoarA"),
+        DesktopPlatform::Linux => format!("{root}/soara"),
     };
     if archive.as_os_str().is_empty() || parent.as_os_str().is_empty() {
         return Err(Error::Config("更新包路径不能为空".into()));
@@ -534,11 +536,6 @@ pub fn stage_update_archive_for_with_progress(
                 return Err(Error::payload("更新包解压", "文件总大小超过上限"));
             }
         }
-        let expected_executable = match platform {
-            DesktopPlatform::Windows => format!("{root}/SoarA.exe"),
-            DesktopPlatform::MacOs => format!("{root}/Contents/MacOS/SoarA"),
-            DesktopPlatform::Linux => unreachable!(),
-        };
         has_executable |= name == expected_executable;
         has_info_plist |= name == format!("{root}/Contents/Info.plist");
     }
@@ -616,11 +613,7 @@ pub fn stage_update_archive_for_with_progress(
         output
             .sync_all()
             .map_err(|error| Error::io("同步更新文件", &destination, error))?;
-        apply_zip_permissions(
-            &destination,
-            entry.unix_mode(),
-            name == format!("{root}/Contents/MacOS/SoarA"),
-        );
+        apply_zip_permissions(&destination, entry.unix_mode(), name == expected_executable);
     }
     if !bundle_path.is_dir() {
         return Err(Error::payload("更新包解压", "应用 bundle 目录缺失"));
@@ -1058,6 +1051,7 @@ mod tests {
                 "SoarA-macos-x86_64.dmg",
                 "SoarA-macos-arm64.pkg",
                 "SoarA-macos-arm64.sha256",
+                "SoarA-linux-release-v0.0.7-x86_64.zip",
             ]
             .into_iter()
             .map(|name| ReleaseAsset {
@@ -1088,6 +1082,13 @@ mod tests {
                 .unwrap()
                 .name,
             "SoarA-macos-release-x86_64.zip"
+        );
+        assert_eq!(
+            release
+                .asset_for(DesktopPlatform::Linux, Architecture::X86_64)
+                .unwrap()
+                .name,
+            "SoarA-linux-release-v0.0.7-x86_64.zip"
         );
         assert!(
             release
@@ -1219,5 +1220,33 @@ mod tests {
         std::io::Write::write_all(&mut writer, b"binary").unwrap();
         writer.finish().unwrap();
         assert!(stage_update_archive_for(&missing, root.path(), DesktopPlatform::MacOs).is_err());
+    }
+
+    #[test]
+    fn stages_valid_linux_bundle_and_marks_executable() {
+        let root = tempfile::tempdir().unwrap();
+        let archive_path = root.path().join("linux.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+        for (name, content) in [
+            ("SoarA/soara", b"binary".as_slice()),
+            ("SoarA/LICENSE", b"license".as_slice()),
+        ] {
+            writer.start_file(name, options).unwrap();
+            std::io::Write::write_all(&mut writer, content).unwrap();
+        }
+        writer.finish().unwrap();
+        let staged =
+            stage_update_archive_for(&archive_path, root.path(), DesktopPlatform::Linux).unwrap();
+        let executable = staged.bundle_path().join("soara");
+        assert_eq!(std::fs::read(&executable).unwrap(), b"binary");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&executable).unwrap().permissions().mode();
+            assert_ne!(mode & 0o111, 0);
+        }
+        std::fs::remove_dir_all(staged.staging_dir).unwrap();
     }
 }
