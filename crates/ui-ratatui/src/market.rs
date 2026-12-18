@@ -20,6 +20,7 @@
 //! No floating-window or future terminal-style settings are read here. The default
 //! entry points inherit the frame's base style; `*_with_styles` accept central styles.
 
+use super::{ClickAction, UiLocalState};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::{
     Frame,
@@ -133,6 +134,7 @@ pub(super) struct MarketState {
     right_sort: [Sort; 4],
     pool_sort: [Sort; 2],
     message: Option<String>,
+    pub(super) cursor_hidden: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -141,6 +143,7 @@ pub(super) struct ConstituentState {
     sort: Sort,
     code: String,
     message: Option<String>,
+    pub(super) cursor_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -600,6 +603,100 @@ pub(super) fn handle_constituents_key(
     None
 }
 
+pub(super) fn handle_click(
+    action: &ClickAction,
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    state: &mut MarketState,
+) -> Option<Navigation> {
+    match *action {
+        ClickAction::MarketFocusLeft => state.focus = Focus::Left,
+        ClickAction::MarketFocusRight => state.focus = Focus::Right,
+        ClickAction::MarketFocusIndexes => state.focus = Focus::Indexes,
+        ClickAction::MarketLeftTab(index) => {
+            if index < LEFT_TABS.len() {
+                state.focus = Focus::Left;
+                state.left_tab = index;
+            }
+        }
+        ClickAction::MarketRightTab(index) => {
+            if index < RIGHT_TABS.len() {
+                state.focus = Focus::Right;
+                state.right_tab = index;
+            }
+        }
+        ClickAction::MarketLeftRow(index) => {
+            let tab = state.left_tab;
+            state.focus = Focus::Left;
+            let was_selected = state.left_selected[tab] == index;
+            state.left_selected[tab] = index;
+            if tab >= 2 && was_selected {
+                let rows = sorted_pool(pool_rows(&snapshot.market, tab), state.pool_sort[tab - 2]);
+                if let Some(row) = rows.get(index) {
+                    return open(&row.code, &row.name, false, bridge, &mut state.message);
+                }
+            }
+        }
+        ClickAction::MarketRightRow(index) => {
+            state.focus = Focus::Right;
+            let tab = state.right_tab;
+            let was_selected = state.right_selected[tab] == index;
+            state.right_selected[tab] = index;
+            if was_selected {
+                let rows = sorted_rows(
+                    ranked_rows(&snapshot.market, tab),
+                    rank_columns(tab),
+                    state.right_sort[tab],
+                );
+                if let Some(row) = rows.get(index) {
+                    return open(&row.code, &row.name, row.board, bridge, &mut state.message);
+                }
+            }
+        }
+        ClickAction::MarketIndex(slot) => {
+            if slot >= INDEXES.len() {
+                return None;
+            }
+            let was_selected = state.focus == Focus::Indexes && state.index_selected == slot;
+            state.focus = Focus::Indexes;
+            state.index_selected = slot;
+            if was_selected {
+                let (code, name) = INDEXES[slot];
+                return open(code, name, false, bridge, &mut state.message);
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+pub(super) fn handle_constituent_click(
+    index: usize,
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    state: &mut ConstituentState,
+) -> Option<Navigation> {
+    sync_constituents(snapshot, state);
+    if index >= snapshot.constituents.rows.len() {
+        return None;
+    }
+    let was_selected = state.selected == index;
+    state.selected = index;
+    if was_selected {
+        let rows = sorted_rows(&snapshot.constituents.rows, DETAIL_COLUMNS, state.sort);
+        if let Some(row) = rows.get(index) {
+            return open(&row.code, &row.name, false, bridge, &mut state.message);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowClickKind {
+    Right,
+    Constituents,
+}
+
 #[cfg(test)]
 pub(super) fn draw(
     frame: &mut Frame<'_>,
@@ -607,7 +704,15 @@ pub(super) fn draw(
     snapshot: &AppSnapshot,
     state: &mut MarketState,
 ) {
-    draw_with_styles(frame, area, snapshot, state, MarketStyles::default());
+    let local = UiLocalState::default();
+    draw_with_styles(
+        frame,
+        area,
+        snapshot,
+        state,
+        MarketStyles::default(),
+        &local,
+    );
 }
 
 pub(super) fn draw_with_styles(
@@ -616,6 +721,7 @@ pub(super) fn draw_with_styles(
     snapshot: &AppSnapshot,
     state: &mut MarketState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     if area.is_empty() {
         return;
@@ -663,20 +769,20 @@ pub(super) fn draw_with_styles(
     if wide {
         let body = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(chunks[2]);
-        draw_left(frame, body[0], snapshot, state, styles);
-        draw_right(frame, body[1], snapshot, state, styles);
+        draw_left(frame, body[0], snapshot, state, styles, local);
+        draw_right(frame, body[1], snapshot, state, styles, local);
     } else if chunks[2].height >= 18 {
         let body = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(chunks[2]);
-        draw_left(frame, body[0], snapshot, state, styles);
-        draw_right(frame, body[1], snapshot, state, styles);
+        draw_left(frame, body[0], snapshot, state, styles, local);
+        draw_right(frame, body[1], snapshot, state, styles, local);
     } else if state.focus == Focus::Right {
-        draw_right(frame, chunks[2], snapshot, state, styles);
+        draw_right(frame, chunks[2], snapshot, state, styles, local);
     } else {
-        draw_left(frame, chunks[2], snapshot, state, styles);
+        draw_left(frame, chunks[2], snapshot, state, styles, local);
     }
     if grid_height > 0 {
-        draw_indexes(frame, chunks[3], market, state, styles);
+        draw_indexes(frame, chunks[3], market, state, styles, local);
     }
     let hint = if area.width >= 110 {
         "Tab/Shift-Tab 焦点  ←/→ 标签/指数  [/] 左标签  {/} 右标签  ↑/↓ 选择  Enter 打开  c 成分股"
@@ -780,6 +886,7 @@ fn draw_left(
     snapshot: &AppSnapshot,
     state: &mut MarketState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     let block = Block::default()
         .title(panel_title(
@@ -791,6 +898,14 @@ fn draw_left(
         .borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    record_tab_clicks(
+        local,
+        area,
+        &LEFT_TABS,
+        state.left_tab,
+        ClickAction::MarketLeftTab,
+    );
+    local.push_click(inner, ClickAction::MarketFocusLeft);
     let count = left_count(snapshot, state);
     state.left_selected[state.left_tab] =
         state.left_selected[state.left_tab].min(count.saturating_sub(1));
@@ -801,10 +916,38 @@ fn draw_left(
             inner,
             &snapshot.market,
             state.left_selected[1],
-            state.focus == Focus::Left,
+            state.focus == Focus::Left && !state.cursor_hidden,
             styles,
+            local,
         ),
-        _ => draw_pool(frame, inner, snapshot, state, styles),
+        _ => draw_pool(frame, inner, snapshot, state, styles, local),
+    }
+}
+
+fn record_tab_clicks(
+    local: &UiLocalState,
+    area: Rect,
+    tabs: &[&str],
+    active: usize,
+    action: impl Fn(usize) -> ClickAction,
+) {
+    let mut x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(Span::raw("▶ ").width() as u16);
+    for (index, label) in tabs.iter().enumerate() {
+        let text = format!(
+            "{}{label}{} ",
+            if index == active { "[" } else { "" },
+            if index == active { "]" } else { "" }
+        );
+        let width = Span::raw(text.as_str()).width() as u16;
+        if x >= area.right() {
+            break;
+        }
+        let clipped = width.min(area.right().saturating_sub(x));
+        local.push_click(Rect::new(x, area.y, clipped, 1), action(index));
+        x = x.saturating_add(width);
     }
 }
 
@@ -814,6 +957,7 @@ fn draw_right(
     snapshot: &AppSnapshot,
     state: &mut MarketState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     let block = Block::default()
         .title(panel_title(
@@ -825,6 +969,14 @@ fn draw_right(
         .borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    record_tab_clicks(
+        local,
+        area,
+        &RIGHT_TABS,
+        state.right_tab,
+        ClickAction::MarketRightTab,
+    );
+    local.push_click(inner, ClickAction::MarketFocusRight);
     let market = &snapshot.market;
     let error = match state.right_tab {
         0 => market.sectors_error.as_deref(),
@@ -865,9 +1017,11 @@ fn draw_right(
         columns,
         sort,
         state.right_selected[state.right_tab],
-        state.focus == Focus::Right,
+        state.focus == Focus::Right && !state.cursor_hidden,
         false,
         styles,
+        local,
+        RowClickKind::Right,
     );
 }
 
@@ -1011,6 +1165,7 @@ fn draw_distribution(
     selected: usize,
     focused: bool,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     if market.distribution.is_empty() {
         empty(frame, area, market.loading, "暂无涨跌分布", styles);
@@ -1049,6 +1204,44 @@ fn draw_distribution(
     });
     let mut table_state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, area, &mut table_state);
+    record_list_clicks(
+        local,
+        area,
+        table_state.offset(),
+        market.distribution.len(),
+        1,
+        ClickAction::MarketLeftRow,
+    );
+}
+
+fn record_list_clicks(
+    local: &UiLocalState,
+    area: Rect,
+    offset: usize,
+    row_count: usize,
+    row_height: u16,
+    action: impl Fn(usize) -> ClickAction,
+) {
+    if area.height <= 1 || row_height == 0 {
+        return;
+    }
+    let header_height = 1u16;
+    let visible = usize::from((area.height - header_height) / row_height);
+    for line in 0..visible {
+        let row = offset + line;
+        if row >= row_count {
+            break;
+        }
+        local.push_click(
+            Rect::new(
+                area.x,
+                area.y + header_height + line as u16 * row_height,
+                area.width,
+                row_height,
+            ),
+            action(row),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1063,6 +1256,8 @@ fn draw_ranked_table(
     focused: bool,
     detailed: bool,
     styles: MarketStyles,
+    local: &UiLocalState,
+    click_kind: RowClickKind,
 ) {
     // Keep the active sort column visible even when the terminal fits fewer columns.
     let numeric_count =
@@ -1091,6 +1286,7 @@ fn draw_ranked_table(
             }
         )));
     }
+    let row_count = rows.len();
     let rows = rows.iter().map(|row| {
         let mark = if watched(snapshot, &row.code, row.watched) {
             "★"
@@ -1120,6 +1316,11 @@ fn draw_ranked_table(
         });
     let mut table_state = TableState::default().with_selected(Some(selected));
     frame.render_stateful_widget(table, area, &mut table_state);
+    let action = match click_kind {
+        RowClickKind::Right => ClickAction::MarketRightRow as fn(usize) -> ClickAction,
+        RowClickKind::Constituents => ClickAction::ConstituentRow,
+    };
+    record_list_clicks(local, area, table_state.offset(), row_count, 1, action);
 }
 
 fn draw_pool(
@@ -1128,6 +1329,7 @@ fn draw_pool(
     snapshot: &AppSnapshot,
     state: &MarketState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     let market = &snapshot.market;
     let down = state.left_tab == 3;
@@ -1221,14 +1423,23 @@ fn draw_pool(
     }
     let table = Table::new(rendered, widths)
         .header(Row::new(headers).style(styles.accent))
-        .row_highlight_style(if state.focus == Focus::Left {
+        .row_highlight_style(if state.focus == Focus::Left && !state.cursor_hidden {
             styles.selected
         } else {
             Style::default()
         });
     let mut table_state =
         TableState::default().with_selected(Some(state.left_selected[state.left_tab]));
+    let row_count = rows.len();
     frame.render_stateful_widget(table, parts[1], &mut table_state);
+    record_list_clicks(
+        local,
+        parts[1],
+        table_state.offset(),
+        row_count,
+        if show_details { 1 } else { 2 },
+        ClickAction::MarketLeftRow,
+    );
 }
 
 fn index_row(market: &MarketView, slot: usize) -> Option<&QuoteRow> {
@@ -1253,6 +1464,7 @@ fn draw_indexes(
     market: &MarketView,
     state: &MarketState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     let columns = (area.width / 18).clamp(1, MARKET_INDEX_COLUMNS as u16) as usize;
     let selected_column = state.index_selected % MARKET_INDEX_COLUMNS;
@@ -1275,6 +1487,7 @@ fn draw_indexes(
     let block = Block::default().title(title).borders(Borders::ALL);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    local.push_click(inner, ClickAction::MarketFocusIndexes);
     let rows = Layout::vertical(vec![
         Constraint::Ratio(1, MARKET_INDEX_ROWS as u32);
         MARKET_INDEX_ROWS
@@ -1293,7 +1506,10 @@ fn draw_indexes(
                 .and_then(|row| row.cells.get(3))
                 .and_then(|cell| finite(cell.value));
             let style = styles.change(change);
-            let selected = state.focus == Focus::Indexes && slot == state.index_selected;
+            let selected = state.focus == Focus::Indexes
+                && slot == state.index_selected
+                && !state.cursor_hidden;
+            local.push_click(*cell_area, ClickAction::MarketIndex(slot));
             let change_text = format!("{} {}", index_text(quote, 4), index_text(quote, 3));
             let lines = if cell_area.height >= 3 {
                 vec![
@@ -1327,7 +1543,15 @@ pub(super) fn draw_constituents(
     snapshot: &AppSnapshot,
     state: &mut ConstituentState,
 ) {
-    draw_constituents_with_styles(frame, area, snapshot, state, MarketStyles::default());
+    let local = UiLocalState::default();
+    draw_constituents_with_styles(
+        frame,
+        area,
+        snapshot,
+        state,
+        MarketStyles::default(),
+        &local,
+    );
 }
 
 pub(super) fn draw_constituents_with_styles(
@@ -1336,6 +1560,7 @@ pub(super) fn draw_constituents_with_styles(
     snapshot: &AppSnapshot,
     state: &mut ConstituentState,
     styles: MarketStyles,
+    local: &UiLocalState,
 ) {
     sync_constituents(snapshot, state);
     frame.render_widget(Block::default().style(styles.base), area);
@@ -1390,9 +1615,11 @@ pub(super) fn draw_constituents_with_styles(
             DETAIL_COLUMNS,
             state.sort,
             state.selected,
-            true,
+            !state.cursor_hidden,
             true,
             styles,
+            local,
+            RowClickKind::Constituents,
         );
     }
     frame.render_widget(
@@ -1863,5 +2090,107 @@ mod tests {
         assert!(index_row(&market, 1).is_none());
         assert_eq!(INDEXES.len(), 13);
         assert_eq!(MARKET_INDEX_COLUMNS * MARKET_INDEX_ROWS, 14);
+    }
+
+    #[test]
+    fn market_click_targets_tabs_indexes_and_idle_cursor_visibility() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot
+            .market
+            .sectors
+            .push(rank("industry:abc", "半导体", Some(3.5), true));
+        snapshot
+            .market
+            .concepts
+            .push(rank("concept:abc", "机器人", Some(2.5), true));
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut state = MarketState {
+            focus: Focus::Right,
+            ..MarketState::default()
+        };
+        let local = UiLocalState::default();
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_with_styles(
+                    frame,
+                    area,
+                    &snapshot,
+                    &mut state,
+                    MarketStyles::default(),
+                    &local,
+                );
+            })
+            .unwrap();
+        let targets = local.click_targets.borrow();
+        for expected in [
+            ClickAction::MarketLeftTab(0),
+            ClickAction::MarketRightTab(1),
+            ClickAction::MarketFocusLeft,
+            ClickAction::MarketFocusRight,
+            ClickAction::MarketFocusIndexes,
+            ClickAction::MarketIndex(0),
+            ClickAction::MarketRightRow(0),
+        ] {
+            assert!(
+                targets.iter().any(|(_, action)| *action == expected),
+                "missing {expected:?}"
+            );
+        }
+        drop(targets);
+        assert_eq!(
+            handle_click(
+                &ClickAction::MarketRightTab(1),
+                &snapshot,
+                &bridge,
+                &mut state
+            ),
+            None
+        );
+        assert_eq!(state.right_tab, 1);
+        assert_eq!(
+            handle_click(&ClickAction::MarketIndex(0), &snapshot, &bridge, &mut state),
+            None
+        );
+        assert_eq!(state.focus, Focus::Indexes);
+        assert_eq!(
+            handle_click(&ClickAction::MarketIndex(0), &snapshot, &bridge, &mut state),
+            Some(Navigation::Chart)
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::OpenChart { code, .. }) if code == "tdx:main:1:000001"
+        ));
+
+        // 光标静止后选中行不再显示反显高亮。
+        state.focus = Focus::Right;
+        state.right_tab = 0;
+        let render = |state: &mut MarketState| {
+            let local = UiLocalState::default();
+            let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    draw_with_styles(
+                        frame,
+                        area,
+                        &snapshot,
+                        state,
+                        MarketStyles::default(),
+                        &local,
+                    );
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        };
+        assert!(render(&mut state));
+        state.cursor_hidden = true;
+        assert!(!render(&mut state));
     }
 }

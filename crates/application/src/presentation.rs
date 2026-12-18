@@ -436,7 +436,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_columns_default_to_name_price_and_change_with_character_widths() {
+    fn terminal_columns_default_to_requested_columns_with_character_widths() {
         let config = Config::default();
         let visible: Vec<_> = terminal_columns(&config)
             .into_iter()
@@ -444,14 +444,14 @@ mod tests {
             .collect();
         assert_eq!(
             visible.iter().map(|column| column.id).collect::<Vec<_>>(),
-            [1, 2, 3]
+            [1, 2, 3, 4, 9, 7]
         );
         assert_eq!(
             visible
                 .iter()
                 .map(|column| column.max_width as u16)
                 .collect::<Vec<_>>(),
-            [16, 12, 12]
+            [16, 12, 12, 10, 10, 12]
         );
         assert_eq!(
             columns(&config)
@@ -461,11 +461,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2, 3, 9]
         );
-        let tone_columns: Vec<_> = terminal_columns(&config)
+        let mut tone_columns: Vec<_> = terminal_columns(&config)
             .into_iter()
             .filter(|column| column.tone_enabled)
             .map(|column| column.id)
             .collect();
+        tone_columns.sort();
         assert_eq!(tone_columns, (0..10).collect::<Vec<_>>());
     }
 

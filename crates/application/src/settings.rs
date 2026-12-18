@@ -517,6 +517,7 @@ fn choices(field: &str) -> Option<Vec<(String, String)>> {
             ("simple", "简洁模式"),
         ],
         "terminal_page_shortcut_modifier" => &[
+            ("command", "Command（macOS）"),
             ("alt", "Alt"),
             ("ctrl_alt", "Ctrl+Alt"),
             ("function_keys", "功能键"),
@@ -591,7 +592,7 @@ fn help(field: &str) -> &'static str {
         "terminal_column_widths" => "终端列宽 JSON；缺省宽度按内容适配。",
         "terminal_tone_columns" => "选择按涨跌颜色显示的列；未选择的列使用终端默认文字色。",
         "terminal_disguise_choice" => {
-            "首页伪装样式。关闭显示正常行情；按住空格临时显示真实页面，松开恢复伪装。"
+            "首页伪装样式。关闭显示正常行情；按 h 开关伪装，按住空格临时显示真实页面，松开恢复伪装。"
         }
         "terminal_page_shortcut_modifier" => "设置页面切换快捷键使用的修饰键。",
         "terminal_theme" => "终端界面主题；自定义使用终端当前颜色设置。",
@@ -787,7 +788,7 @@ fn english_label(field: &str) -> String {
 fn english_help(field: &str) -> &'static str {
     match field {
         "terminal_disguise_choice" => {
-            "Home page disguise. Off shows quotes; hold Space to peek and release to restore."
+            "Home page disguise. Off shows quotes; press h to toggle, hold Space to peek and release to restore."
         }
         "terminal_page_shortcut_modifier" => "Choose the modifier for page switching shortcuts.",
         "terminal_theme" => "Terminal theme; Custom uses the configured terminal colors.",
@@ -836,6 +837,7 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
         ("terminal_disguise_choice", "blank") => "Blank",
         ("terminal_disguise_choice", "processes") => "top/ps",
         ("terminal_disguise_choice", "simple") => "Simple mode",
+        ("terminal_page_shortcut_modifier", "command") => "Command (macOS)",
         ("terminal_page_shortcut_modifier", "alt") => "Alt",
         ("terminal_page_shortcut_modifier", "ctrl_alt") => "Ctrl+Alt",
         ("terminal_page_shortcut_modifier", "function_keys") => "Function keys",
@@ -991,13 +993,10 @@ mod tests {
         assert!(!default.show_grid && !default.bold);
         assert_eq!(
             default.page_shortcut_modifier,
-            crate::ui::PageShortcutModifier::Alt
+            crate::ui::PageShortcutModifier::default()
         );
-        assert_eq!(default.theme, crate::ui::TerminalTheme::Auto);
-        assert_eq!(
-            default.disguise_mode,
-            crate::ui::TerminalDisguiseMode::Blank
-        );
+        assert_eq!(default.theme, crate::ui::TerminalTheme::Dark);
+        assert_eq!(default.disguise_mode, crate::ui::TerminalDisguiseMode::Off);
 
         let mut value = serde_json::to_value(crate::ui::AppSnapshot::default()).unwrap();
         value.as_object_mut().unwrap().remove("terminal_style");
@@ -1010,9 +1009,9 @@ mod tests {
         assert!(partial.show_header && partial.show_borders && partial.color_enabled);
         assert_eq!(
             partial.page_shortcut_modifier,
-            crate::ui::PageShortcutModifier::Alt
+            crate::ui::PageShortcutModifier::default()
         );
-        assert_eq!(partial.theme, crate::ui::TerminalTheme::Auto);
+        assert_eq!(partial.theme, crate::ui::TerminalTheme::Dark);
         assert_eq!(
             serde_json::to_value(crate::ui::PageShortcutModifier::CtrlAlt).unwrap(),
             json!("ctrl_alt")
@@ -1074,7 +1073,7 @@ mod tests {
             .iter()
             .find(|field| field.key == "appearance.terminal_visible_columns")
             .unwrap();
-        assert_eq!(visible.value, json!([1, 2, 3]));
+        assert_eq!(visible.value, json!([1, 2, 3, 4, 9, 7]));
         assert!(matches!(visible.kind, FieldKind::MultiChoice { .. }));
         set_value(
             &mut config,

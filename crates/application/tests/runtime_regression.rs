@@ -524,12 +524,12 @@ async fn terminal_style_snapshot_tracks_persisted_options_and_network_choices_ar
     assert!(initial.terminal_style.color_enabled);
     assert_eq!(
         initial.terminal_style.page_shortcut_modifier,
-        PageShortcutModifier::Alt
+        PageShortcutModifier::default()
     );
-    assert_eq!(initial.terminal_style.theme, TerminalTheme::Auto);
+    assert_eq!(initial.terminal_style.theme, TerminalTheme::Dark);
     assert_eq!(
         initial.terminal_style.disguise_mode,
-        TerminalDisguiseMode::Blank
+        TerminalDisguiseMode::Off
     );
 
     for (key, value) in [

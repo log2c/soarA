@@ -2,7 +2,8 @@
 
 use crossterm::{
     event::{
-        self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
@@ -11,7 +12,7 @@ use crossterm::{
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
@@ -22,6 +23,7 @@ use soara_application::ui::{
     TerminalDisguiseMode, Tone, UiBridge, UiCommand, WatchMutation,
 };
 use std::{
+    cell::RefCell,
     io,
     process::Command,
     time::{Duration, Instant},
@@ -48,10 +50,78 @@ pub enum Page {
     Chart,
 }
 
+/// 鼠标点击命中区域对应的动作，由各页面绘制时登记。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClickAction {
+    Page(Page),
+    Group(usize),
+    QuoteRow(usize),
+    ChartPeriod(ChartPeriod),
+    ChartToggleMa,
+    ChartZoom(bool),
+    MarketLeftTab(usize),
+    MarketRightTab(usize),
+    MarketFocusLeft,
+    MarketFocusRight,
+    MarketFocusIndexes,
+    MarketLeftRow(usize),
+    MarketRightRow(usize),
+    MarketIndex(usize),
+    ConstituentRow(usize),
+    SettingsRow(usize),
+    SettingsOption(usize),
+    WatchlistRow(usize),
+    IndexRow(usize),
+    GroupRow(usize),
+    AlertRow(usize),
+}
+
 #[derive(Default)]
 struct UiLocalState {
     chart_return: Option<Page>,
     sync_confirm: Option<SyncChoice>,
+    disguise_override: Option<TerminalDisguiseMode>,
+    disguise_remembered: Option<TerminalDisguiseMode>,
+    cursor_hidden: bool,
+    click_targets: RefCell<Vec<(Rect, ClickAction)>>,
+}
+
+impl UiLocalState {
+    fn effective_disguise(&self, snapshot: &AppSnapshot) -> TerminalDisguiseMode {
+        self.disguise_override
+            .unwrap_or(snapshot.terminal_style.disguise_mode)
+    }
+
+    fn toggle_disguise(&mut self, snapshot: &AppSnapshot) {
+        let current = self.effective_disguise(snapshot);
+        if current == TerminalDisguiseMode::Off {
+            let next = self
+                .disguise_remembered
+                .filter(|mode| *mode != TerminalDisguiseMode::Off)
+                .unwrap_or(TerminalDisguiseMode::Blank);
+            self.disguise_override = Some(next);
+        } else {
+            self.disguise_remembered = Some(current);
+            self.disguise_override = Some(TerminalDisguiseMode::Off);
+        }
+    }
+
+    pub(crate) fn push_click(&self, rect: Rect, action: ClickAction) {
+        if rect.width > 0 && rect.height > 0 {
+            self.click_targets.borrow_mut().push((rect, action));
+        }
+    }
+}
+
+const CURSOR_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 去掉规范证券 ID 的 `tdx:main:...` 前缀，只显示股票代码。
+pub(crate) fn short_code(code: &str) -> &str {
+    code.rsplit(':').next().unwrap_or(code)
+}
+
+fn current_clock_text() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 const SYNC_ACTIONS: [(&str, &str, SyncChoice); 4] = [
@@ -104,7 +174,7 @@ impl Default for CandleViewport {
         Self {
             start: usize::MAX,
             count: 60,
-            show_mas: true,
+            show_mas: false,
         }
     }
 }
@@ -312,12 +382,14 @@ impl TerminalSession {
                 )
             )
             .is_ok();
+        let _ = execute!(io::stdout(), EnableMouseCapture);
         Ok(Self { enhanced_keyboard })
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
         if self.enhanced_keyboard {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
         }
@@ -341,32 +413,39 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let mut peek = HomePeek::default();
     let mut process_lines = Vec::new();
     let mut next_process_refresh = Instant::now();
-    let mut candle_view = CandleViewport {
-        start: usize::MAX,
-        count: 60,
-        show_mas: true,
-    };
+    let mut candle_view = CandleViewport::default();
     let mut market_state = market::MarketState::default();
     let mut constituent_state = market::ConstituentState::default();
     let menu_visible_until = Instant::now() + Duration::from_secs(8);
     let shell_prompt = disguise_prompt();
     let mut local_state = UiLocalState::default();
+    let mut last_activity = Instant::now();
 
     loop {
-        let reveal = peek.active(page, Instant::now());
+        let now = Instant::now();
+        let cursor_visible = now.duration_since(last_activity) < CURSOR_IDLE_TIMEOUT;
+        local_state.cursor_hidden = !cursor_visible;
+        market_state.cursor_hidden = !cursor_visible;
+        constituent_state.cursor_hidden = !cursor_visible;
+        let disguise_mode = local_state.effective_disguise(&snapshot);
+        let reveal = peek.active(page, now);
         if page == Page::Quotes
-            && snapshot.terminal_style.disguise_mode == TerminalDisguiseMode::Processes
-            && Instant::now() >= next_process_refresh
+            && disguise_mode == TerminalDisguiseMode::Processes
+            && now >= next_process_refresh
         {
             process_lines = system_process_lines();
-            next_process_refresh = Instant::now() + Duration::from_secs(2);
+            next_process_refresh = now + Duration::from_secs(2);
         }
         terminal.draw(|frame| {
-            if snapshot.terminal_style.disguise_mode != TerminalDisguiseMode::Off
-                && page == Page::Quotes
-                && !reveal
-            {
-                draw_disguise(frame, &snapshot, &process_lines, &shell_prompt);
+            if disguise_mode != TerminalDisguiseMode::Off && page == Page::Quotes && !reveal {
+                local_state.click_targets.borrow_mut().clear();
+                draw_disguise(
+                    frame,
+                    &snapshot,
+                    &process_lines,
+                    &shell_prompt,
+                    disguise_mode,
+                );
             } else {
                 draw_with_theme(
                     frame,
@@ -388,13 +467,15 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
                 Event::Key(key)
-                    if snapshot.terminal_style.disguise_mode != TerminalDisguiseMode::Off
+                    if local_state.effective_disguise(&snapshot) != TerminalDisguiseMode::Off
                         && page == Page::Quotes
                         && key.code == KeyCode::Char(' ') =>
                 {
+                    last_activity = Instant::now();
                     peek.key(key.kind, Instant::now(), session.enhanced_keyboard);
                 }
-                Event::Key(key)
+                Event::Key(key) => {
+                    last_activity = Instant::now();
                     if key.kind == KeyEventKind::Press
                         && handle_key_state(
                             key.code,
@@ -410,9 +491,27 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                             &mut market_state,
                             &mut constituent_state,
                             &mut local_state,
-                        ) =>
-                {
-                    break;
+                        )
+                    {
+                        break;
+                    }
+                }
+                Event::Mouse(mouse) => {
+                    last_activity = Instant::now();
+                    handle_mouse(
+                        mouse,
+                        &snapshot,
+                        &bridge,
+                        &mut page,
+                        &mut selected,
+                        &mut section,
+                        &mut editing,
+                        &mut option_focus,
+                        &mut candle_view,
+                        &mut market_state,
+                        &mut constituent_state,
+                        &mut local_state,
+                    );
                 }
                 Event::FocusLost => peek.until = None,
                 _ => {}
@@ -430,6 +529,10 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             }
             let gained_sync_conflict =
                 next.settings.sync_conflict && !snapshot.settings.sync_conflict;
+            if next.terminal_style.disguise_mode != snapshot.terminal_style.disguise_mode {
+                local_state.disguise_override = None;
+                local_state.disguise_remembered = None;
+            }
             snapshot = next;
             theme = resolve_theme(theme_environment, &snapshot);
             if gained_sync_conflict && editing.is_none() && page != Page::Sync {
@@ -457,6 +560,11 @@ fn page_shortcut_target(
 ) -> Option<Page> {
     let page_number = match preference {
         PageShortcutModifier::Alt if modifiers == KeyModifiers::ALT => match key {
+            KeyCode::Char(character @ '1'..='9') => character.to_digit(10)? as usize - 1,
+            KeyCode::Char('0') => 9,
+            _ => return None,
+        },
+        PageShortcutModifier::Command if modifiers == KeyModifiers::SUPER => match key {
             KeyCode::Char(character @ '1'..='9') => character.to_digit(10)? as usize - 1,
             KeyCode::Char('0') => 9,
             _ => return None,
@@ -650,6 +758,10 @@ fn handle_key_state(
         }
         return false;
     }
+    if matches!(key, KeyCode::Char('h' | 'H')) && modifiers.is_empty() {
+        local.toggle_disguise(snapshot);
+        return false;
+    }
     if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER)
         || (modifiers.contains(KeyModifiers::CONTROL) && !matches!(key, KeyCode::Char('q' | 'c')))
     {
@@ -787,20 +899,7 @@ fn handle_key_state(
             false
         }
         KeyCode::Char(' ') if *page == Page::Indexes => {
-            let mut codes: Vec<String> = snapshot
-                .settings
-                .indexes
-                .iter()
-                .map(|item| item.code.clone())
-                .collect();
-            if let Some(index) = snapshot.settings.available_indexes.get(*selected) {
-                if codes.contains(&index.code) {
-                    codes.retain(|code| code != &index.code);
-                } else {
-                    codes.push(index.code.clone());
-                }
-                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)));
-            }
+            toggle_index_selection(snapshot, *selected, bridge);
             false
         }
         KeyCode::Char('r') => {
@@ -1044,6 +1143,265 @@ fn handle_key_state(
             local,
         ),
         _ => false,
+    }
+}
+
+fn toggle_index_selection(snapshot: &AppSnapshot, index: usize, bridge: &UiBridge) {
+    let mut codes: Vec<String> = snapshot
+        .settings
+        .indexes
+        .iter()
+        .map(|item| item.code.clone())
+        .collect();
+    if let Some(item) = snapshot.settings.available_indexes.get(index) {
+        if codes.contains(&item.code) {
+            codes.retain(|code| code != &item.code);
+        } else {
+            codes.push(item.code.clone());
+        }
+        let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SetIndexes(codes)));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_mouse(
+    mouse: MouseEvent,
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    page: &mut Page,
+    selected: &mut usize,
+    section: &mut usize,
+    editing: &mut Option<EditorBuffer>,
+    option_focus: &mut usize,
+    candle_view: &mut CandleViewport,
+    market_state: &mut market::MarketState,
+    constituent_state: &mut market::ConstituentState,
+    local: &mut UiLocalState,
+) {
+    if matches!(
+        mouse.kind,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    ) {
+        if editing.is_none() && local.sync_confirm.is_none() {
+            let key = if mouse.kind == MouseEventKind::ScrollUp {
+                KeyCode::Up
+            } else {
+                KeyCode::Down
+            };
+            let _ = handle_key_state(
+                key,
+                KeyModifiers::NONE,
+                snapshot,
+                bridge,
+                page,
+                selected,
+                section,
+                editing,
+                option_focus,
+                candle_view,
+                market_state,
+                constituent_state,
+                local,
+            );
+        }
+        return;
+    }
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || local.sync_confirm.is_some() {
+        return;
+    }
+    let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+    let action = local
+        .click_targets
+        .borrow()
+        .iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(position))
+        .map(|(_, action)| *action);
+    let Some(action) = action else {
+        return;
+    };
+    match action {
+        ClickAction::Page(next) => {
+            if next == Page::Update {
+                let _ = bridge.send(UiCommand::CheckUpdates);
+            }
+            if next != *page {
+                local.chart_return = None;
+                local.sync_confirm = None;
+            }
+            switch_page(bridge, *page, next, selected);
+            *page = next;
+            *editing = None;
+            *option_focus = option_focus_for(snapshot, next, *section, *selected);
+        }
+        ClickAction::Group(index) => {
+            if let Some(group) = snapshot.groups.get(index) {
+                let _ = bridge.send(UiCommand::SelectGroup(group.name.clone()));
+            }
+        }
+        ClickAction::QuoteRow(index) => {
+            if index < snapshot.rows.len() {
+                if *selected == index {
+                    activate_selected(
+                        snapshot,
+                        bridge,
+                        page,
+                        selected,
+                        *section,
+                        editing,
+                        option_focus,
+                        local,
+                    );
+                } else {
+                    *selected = index;
+                }
+            }
+        }
+        ClickAction::ChartPeriod(period) => {
+            let _ = set_period(bridge, period);
+        }
+        ClickAction::ChartToggleMa => {
+            if *page == Page::Chart && !snapshot.chart.period.is_timeline() {
+                candle_view.show_mas = !candle_view.show_mas;
+            }
+        }
+        ClickAction::ChartZoom(zoom_in) => {
+            if *page == Page::Chart && !snapshot.chart.period.is_timeline() {
+                candle_view.zoom(snapshot.chart.candles.len(), zoom_in);
+            }
+        }
+        ClickAction::MarketLeftTab(_)
+        | ClickAction::MarketRightTab(_)
+        | ClickAction::MarketFocusLeft
+        | ClickAction::MarketFocusRight
+        | ClickAction::MarketFocusIndexes
+        | ClickAction::MarketLeftRow(_)
+        | ClickAction::MarketRightRow(_)
+        | ClickAction::MarketIndex(_) => {
+            if let Some(navigation) = market::handle_click(&action, snapshot, bridge, market_state)
+            {
+                match navigation {
+                    market::Navigation::Chart => {
+                        local.chart_return = Some(Page::Market);
+                        *page = Page::Chart;
+                    }
+                    market::Navigation::Constituents => {
+                        *page = Page::Constituents;
+                    }
+                }
+                *selected = 0;
+            }
+        }
+        ClickAction::ConstituentRow(index) => {
+            if let Some(market::Navigation::Chart) =
+                market::handle_constituent_click(index, snapshot, bridge, constituent_state)
+            {
+                local.chart_return = Some(Page::Constituents);
+                *page = Page::Chart;
+                *selected = 0;
+            }
+        }
+        ClickAction::SettingsRow(index) => {
+            let row_count = page_item_count(snapshot, Page::Settings, *section);
+            if index < row_count {
+                let was_selected = *selected == index;
+                *selected = index;
+                *option_focus = option_focus_for(snapshot, *page, *section, *selected);
+                let direct = snapshot
+                    .settings
+                    .sections
+                    .get(*section)
+                    .and_then(|section| section.fields.get(index))
+                    .is_some_and(|field| field.enabled && matches!(field.kind, FieldKind::Bool))
+                    || selected_sync_action(snapshot, *section, index).is_some();
+                if was_selected || direct {
+                    activate_selected(
+                        snapshot,
+                        bridge,
+                        page,
+                        selected,
+                        *section,
+                        editing,
+                        option_focus,
+                        local,
+                    );
+                }
+            }
+        }
+        ClickAction::SettingsOption(index) => {
+            if let Some(field) = snapshot
+                .settings
+                .sections
+                .get(*section)
+                .and_then(|section| section.fields.get(*selected))
+            {
+                match &field.kind {
+                    FieldKind::Choice { options } if options.get(index).is_some() => {
+                        *option_focus = index;
+                        if let Some((value, _)) = options.get(index) {
+                            let _ = bridge.send(UiCommand::SetSetting {
+                                key: field.key.clone(),
+                                value: json!(value),
+                            });
+                        }
+                    }
+                    FieldKind::MultiChoice { options } if options.get(index).is_some() => {
+                        *option_focus = index;
+                        toggle_multi_choice(field, index, bridge);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ClickAction::WatchlistRow(index) => {
+            let count = page_item_count(snapshot, Page::Watchlist, 0);
+            if index < count {
+                if *selected == index {
+                    activate_selected(
+                        snapshot,
+                        bridge,
+                        page,
+                        selected,
+                        *section,
+                        editing,
+                        option_focus,
+                        local,
+                    );
+                } else {
+                    *selected = index;
+                }
+            }
+        }
+        ClickAction::IndexRow(index) => {
+            if index < snapshot.settings.available_indexes.len() {
+                if *selected == index {
+                    toggle_index_selection(snapshot, index, bridge);
+                } else {
+                    *selected = index;
+                }
+            }
+        }
+        ClickAction::GroupRow(index) => {
+            if index < snapshot.settings.groups.len() {
+                *selected = index;
+            }
+        }
+        ClickAction::AlertRow(index) => {
+            if index < snapshot.settings.alert_rules.len() {
+                if *selected == index {
+                    if let Some(rule) = snapshot.settings.alert_rules.get(index) {
+                        let _ = bridge.send(UiCommand::MutateAlert(
+                            soara_application::ui::AlertMutation::SetEnabled {
+                                id: rule.id,
+                                enabled: !rule.enabled,
+                            },
+                        ));
+                    }
+                } else {
+                    *selected = index;
+                }
+            }
+        }
     }
 }
 
@@ -1393,6 +1751,7 @@ fn draw_with_theme(
     local: &UiLocalState,
 ) {
     let area = frame.area();
+    local.click_targets.borrow_mut().clear();
     frame.render_widget(Block::default().style(theme.base()), area);
     let show_function_menu = show_function_menu && area.height > 0;
     let content = Rect {
@@ -1400,8 +1759,10 @@ fn draw_with_theme(
         ..area
     };
     match page {
-        Page::Quotes => draw_quotes(frame, content, snapshot, selected, theme),
-        Page::Chart => charts::draw_chart_with_theme(frame, content, snapshot, candle_view, theme),
+        Page::Quotes => draw_quotes(frame, content, snapshot, selected, theme, local),
+        Page::Chart => {
+            charts::draw_chart_with_theme(frame, content, snapshot, candle_view, theme, local)
+        }
         Page::Settings => draw_settings(
             frame,
             content,
@@ -1412,21 +1773,28 @@ fn draw_with_theme(
             option_focus,
             theme,
             local.sync_confirm,
+            local,
         ),
-        Page::Market => {
-            market::draw_with_styles(frame, content, snapshot, market_state, market_styles(theme))
-        }
+        Page::Market => market::draw_with_styles(
+            frame,
+            content,
+            snapshot,
+            market_state,
+            market_styles(theme),
+            local,
+        ),
         Page::Constituents => market::draw_constituents_with_styles(
             frame,
             content,
             snapshot,
             constituent_state,
             market_styles(theme),
+            local,
         ),
-        Page::Watchlist => draw_watchlist(frame, content, snapshot, selected, editing),
-        Page::Indexes => draw_indexes(frame, content, snapshot, selected),
-        Page::Groups => draw_groups(frame, content, snapshot, selected),
-        Page::Alerts => draw_alerts(frame, content, snapshot, selected),
+        Page::Watchlist => draw_watchlist(frame, content, snapshot, selected, editing, local),
+        Page::Indexes => draw_indexes(frame, content, snapshot, selected, local),
+        Page::Groups => draw_groups(frame, content, snapshot, selected, local),
+        Page::Alerts => draw_alerts(frame, content, snapshot, selected, local),
         Page::Sync => draw_sync(frame, content, snapshot, local.sync_confirm, theme),
         Page::Update => draw_update(frame, content, snapshot),
         Page::Diagnostics => draw_diagnostics(frame, content, snapshot, editing),
@@ -1438,6 +1806,7 @@ fn draw_with_theme(
             page,
             theme,
             snapshot.terminal_style.page_shortcut_modifier,
+            local,
         );
     }
     if !snapshot.terminal_style.show_borders {
@@ -1454,7 +1823,7 @@ fn draw_with_theme(
         if !theme.enabled {
             cell.set_fg(Color::Reset).set_bg(Color::Reset);
         }
-        if !theme.bold {
+        if !theme.bold && page != Page::Chart {
             cell.modifier.remove(Modifier::BOLD);
         }
     }
@@ -1480,6 +1849,7 @@ fn draw_settings(
     option_focus: usize,
     theme: Theme,
     sync_confirm: Option<SyncChoice>,
+    local: &UiLocalState,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1565,21 +1935,32 @@ fn draw_settings(
     if row_count > 0 {
         table_state.select(Some(selected.min(row_count - 1)));
     }
-    if let Some(field) = fields.get(selected)
+    let table_area = if let Some(field) = fields.get(selected)
         && matches!(
             field.kind,
             FieldKind::MultiChoice { .. } | FieldKind::Choice { .. }
-        )
-    {
+        ) {
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
             .split(chunks[1]);
         frame.render_stateful_widget(table, panes[0], &mut table_state);
-        draw_choice_options(frame, panes[1], field, option_focus);
+        draw_choice_options(frame, panes[1], field, option_focus, local);
+        panes[0]
     } else {
         frame.render_stateful_widget(table, chunks[1], &mut table_state);
-    }
+        chunks[1]
+    };
+    record_table_rows(
+        local,
+        table_area,
+        true,
+        true,
+        1,
+        table_state.offset(),
+        row_count,
+        ClickAction::SettingsRow,
+    );
     let hint = if let Some(field) = fields.get(selected) {
         let control = match &field.kind {
             FieldKind::Bool => "Enter/Space 勾选",
@@ -1618,6 +1999,7 @@ fn draw_choice_options(
     area: Rect,
     field: &SettingField,
     option_focus: usize,
+    local: &UiLocalState,
 ) {
     let options: &[(String, String)] = match &field.kind {
         FieldKind::MultiChoice { options } | FieldKind::Choice { options } => options,
@@ -1651,7 +2033,18 @@ fn draw_choice_options(
     if !options.is_empty() {
         state.select(Some(option_focus.min(options.len() - 1)));
     }
+    let row_count = options.len();
     frame.render_stateful_widget(table, area, &mut state);
+    record_table_rows(
+        local,
+        area,
+        true,
+        true,
+        1,
+        state.offset(),
+        row_count,
+        ClickAction::SettingsOption,
+    );
 }
 
 fn editor_display(editor: &EditorBuffer, field: &SettingField) -> String {
@@ -1726,6 +2119,7 @@ fn draw_watchlist(
     snapshot: &AppSnapshot,
     selected: usize,
     editing: Option<&EditorBuffer>,
+    local: &UiLocalState,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1759,7 +2153,7 @@ fn draw_watchlist(
         .settings
         .search_results
         .iter()
-        .map(|item| Row::new(vec![item.name.clone(), item.code.clone()]));
+        .map(|item| Row::new(vec![item.name.clone(), short_code(&item.code).to_owned()]));
     let results_table = Table::new(
         results,
         [Constraint::Percentage(55), Constraint::Percentage(45)],
@@ -1774,11 +2168,21 @@ fn draw_watchlist(
         results_state.select(Some(selected));
     }
     frame.render_stateful_widget(results_table, panes[0], &mut results_state);
+    record_table_rows(
+        local,
+        panes[0],
+        true,
+        true,
+        1,
+        results_state.offset(),
+        snapshot.settings.search_results.len(),
+        ClickAction::WatchlistRow,
+    );
 
     let entries = snapshot.settings.watchlist.iter().map(|item| {
         Row::new(vec![
             item.name.clone(),
-            item.code.clone(),
+            short_code(&item.code).to_owned(),
             item.cost
                 .map(|value| format!("{value:.3}"))
                 .unwrap_or_default(),
@@ -1804,9 +2208,26 @@ fn draw_watchlist(
         ));
     }
     frame.render_stateful_widget(watchlist_table, panes[1], &mut watchlist_state);
+    let search_len = snapshot.settings.search_results.len();
+    record_table_rows(
+        local,
+        panes[1],
+        true,
+        true,
+        1,
+        watchlist_state.offset(),
+        snapshot.settings.watchlist.len(),
+        |row| ClickAction::WatchlistRow(search_len + row),
+    );
 }
 
-fn draw_indexes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
+fn draw_indexes(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    selected: usize,
+    local: &UiLocalState,
+) {
     let selected_codes: std::collections::BTreeSet<_> = snapshot
         .settings
         .indexes
@@ -1822,7 +2243,7 @@ fn draw_indexes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selec
         Row::new(vec![
             checked.to_owned(),
             item.name.clone(),
-            item.code.clone(),
+            short_code(&item.code).to_owned(),
         ])
     });
     let table = Table::new(
@@ -1847,14 +2268,33 @@ fn draw_indexes(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selec
         ));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    record_table_rows(
+        local,
+        area,
+        true,
+        true,
+        1,
+        state.offset(),
+        snapshot.settings.available_indexes.len(),
+        ClickAction::IndexRow,
+    );
 }
 
-fn draw_groups(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
-    let rows = snapshot
-        .settings
-        .groups
-        .iter()
-        .map(|group| Row::new(vec![group.name.clone(), group.codes.join(", ")]));
+fn draw_groups(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    selected: usize,
+    local: &UiLocalState,
+) {
+    let rows = snapshot.settings.groups.iter().map(|group| {
+        let codes: Vec<_> = group
+            .codes
+            .iter()
+            .map(|code| short_code(code).to_owned())
+            .collect();
+        Row::new(vec![group.name.clone(), codes.join(", ")])
+    });
     let table = Table::new(
         rows,
         [Constraint::Percentage(30), Constraint::Percentage(70)],
@@ -1871,9 +2311,25 @@ fn draw_groups(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
         state.select(Some(selected.min(snapshot.settings.groups.len() - 1)));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    record_table_rows(
+        local,
+        area,
+        true,
+        true,
+        1,
+        state.offset(),
+        snapshot.settings.groups.len(),
+        ClickAction::GroupRow,
+    );
 }
 
-fn draw_alerts(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, selected: usize) {
+fn draw_alerts(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    snapshot: &AppSnapshot,
+    selected: usize,
+    local: &UiLocalState,
+) {
     let rows = snapshot.settings.alert_rules.iter().map(|rule| {
         Row::new(vec![
             rule.id.to_string(),
@@ -1909,6 +2365,16 @@ fn draw_alerts(frame: &mut Frame<'_>, area: Rect, snapshot: &AppSnapshot, select
         state.select(Some(selected.min(snapshot.settings.alert_rules.len() - 1)));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    record_table_rows(
+        local,
+        area,
+        true,
+        true,
+        1,
+        state.offset(),
+        snapshot.settings.alert_rules.len(),
+        ClickAction::AlertRow,
+    );
 }
 
 fn draw_sync(
@@ -2066,9 +2532,10 @@ fn draw_disguise(
     snapshot: &AppSnapshot,
     process_lines: &[String],
     prompt: &str,
+    mode: TerminalDisguiseMode,
 ) {
     let area = frame.area();
-    match snapshot.terminal_style.disguise_mode {
+    match mode {
         TerminalDisguiseMode::Blank => {
             frame.render_widget(Paragraph::new(prompt.to_owned()), area);
         }
@@ -2188,6 +2655,7 @@ fn draw_function_menu(
     page: Page,
     theme: Theme,
     modifier: PageShortcutModifier,
+    local: &UiLocalState,
 ) {
     if area.height == 0 {
         return;
@@ -2205,31 +2673,58 @@ fn draw_function_menu(
         Page::Diagnostics => 8,
         Page::Indexes => 9,
     };
-    let menu = FUNCTION_MENU.iter().enumerate().map(|(index, item)| {
-        let digit = item.key;
-        let label = match modifier {
-            PageShortcutModifier::Alt if compact => format!("A{digit}"),
-            PageShortcutModifier::Alt => format!("Alt+{digit}"),
-            PageShortcutModifier::CtrlAlt if compact => format!("CA{digit}"),
-            PageShortcutModifier::CtrlAlt => format!("Ctrl+Alt+{digit}"),
-            PageShortcutModifier::FunctionKeys if digit == "0" => "F10".to_owned(),
-            PageShortcutModifier::FunctionKeys => format!("F{}", digit),
-        };
-        let style = if index == active_index {
-            theme.heading()
-        } else {
-            theme.text(theme.muted)
-        };
-        Span::styled(format!("{label}:{} ", item.label), style)
-    });
-    frame.render_widget(
-        Paragraph::new(Line::from_iter(menu)),
-        Rect {
-            y: area.y + area.height - 1,
-            height: 1,
-            ..area
-        },
-    );
+    let pages = [
+        Page::Quotes,
+        Page::Settings,
+        Page::Market,
+        Page::Watchlist,
+        Page::Groups,
+        Page::Alerts,
+        Page::Update,
+        Page::Sync,
+        Page::Diagnostics,
+        Page::Indexes,
+    ];
+    let row = Rect {
+        y: area.y + area.height - 1,
+        height: 1,
+        ..area
+    };
+    let mut x = area.x;
+    let menu = FUNCTION_MENU
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let digit = item.key;
+            let label = match modifier {
+                PageShortcutModifier::Alt if compact => format!("A{digit}"),
+                PageShortcutModifier::Alt => format!("Alt+{digit}"),
+                PageShortcutModifier::Command if compact => format!("⌘{digit}"),
+                PageShortcutModifier::Command => format!("Cmd+{digit}"),
+                PageShortcutModifier::CtrlAlt if compact => format!("CA{digit}"),
+                PageShortcutModifier::CtrlAlt => format!("Ctrl+Alt+{digit}"),
+                PageShortcutModifier::FunctionKeys if digit == "0" => "F10".to_owned(),
+                PageShortcutModifier::FunctionKeys => format!("F{}", digit),
+            };
+            let style = if index == active_index {
+                theme.heading()
+            } else {
+                theme.text(theme.muted)
+            };
+            let span = Span::styled(format!("{label}:{} ", item.label), style);
+            let width = span.width() as u16;
+            if x < row.right() && width > 0 {
+                let clipped = width.min(row.right().saturating_sub(x));
+                local.push_click(
+                    Rect::new(x, row.y, clipped, 1),
+                    ClickAction::Page(pages[index]),
+                );
+            }
+            x = x.saturating_add(width);
+            span
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(Line::from_iter(menu)), row);
 }
 
 fn draw_quotes(
@@ -2238,6 +2733,7 @@ fn draw_quotes(
     snapshot: &AppSnapshot,
     selected: usize,
     theme: Theme,
+    local: &UiLocalState,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -2268,8 +2764,32 @@ fn draw_quotes(
             } else {
                 theme.text(theme.muted)
             };
-            Span::styled(format!(" {number}:{} ", group.name), style)
-        });
+            (
+                index,
+                Span::styled(format!(" {number}:{} ", group.name), style),
+            )
+        })
+        .collect::<Vec<_>>();
+    let (group_area, clock_area) = if chunks[1].width > 8 {
+        let parts =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(8)]).split(chunks[1]);
+        (parts[0], Some(parts[1]))
+    } else {
+        (chunks[1], None)
+    };
+    let mut group_x = group_area.x;
+    for (index, span) in &groups {
+        let width = span.width() as u16;
+        if group_x >= group_area.right() {
+            break;
+        }
+        let clipped = width.min(group_area.right().saturating_sub(group_x));
+        local.push_click(
+            Rect::new(group_x, group_area.y, clipped, 1),
+            ClickAction::Group(*index),
+        );
+        group_x = group_x.saturating_add(width);
+    }
     let visible: Vec<_> = snapshot
         .terminal_columns
         .iter()
@@ -2293,6 +2813,7 @@ fn draw_quotes(
         });
         std::iter::once(rendered).chain(separator)
     });
+    let show_cursor = !local.cursor_hidden;
     let table = Table::new(rows, widths)
         .block(
             Block::default().borders(if snapshot.terminal_style.show_borders {
@@ -2301,8 +2822,12 @@ fn draw_quotes(
                 Borders::NONE
             }),
         )
-        .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("› ");
+        .row_highlight_style(if show_cursor {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        })
+        .highlight_symbol(if show_cursor { "› " } else { "  " });
     let table = if snapshot.terminal_style.show_header {
         table.header(header)
     } else {
@@ -2320,13 +2845,94 @@ fn draw_quotes(
         ));
     }
     frame.render_stateful_widget(table, chunks[0], &mut state);
-    frame.render_widget(Paragraph::new(Line::from_iter(groups)), chunks[1]);
+    let inner = inner_rect(chunks[0], snapshot.terminal_style.show_borders);
+    let header_height = u16::from(snapshot.terminal_style.show_header);
+    if inner.height > header_height {
+        let visible_lines = usize::from(inner.height - header_height);
+        let offset = state.offset();
+        for line in 0..visible_lines {
+            let item = offset + line;
+            let logical = if snapshot.terminal_style.show_grid {
+                item / 2
+            } else {
+                item
+            };
+            if logical >= snapshot.rows.len() {
+                break;
+            }
+            local.push_click(
+                Rect::new(
+                    inner.x,
+                    inner.y + header_height + line as u16,
+                    inner.width,
+                    1,
+                ),
+                ClickAction::QuoteRow(logical),
+            );
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from_iter(groups.into_iter().map(|(_, span)| span))),
+        group_area,
+    );
+    if let Some(clock_area) = clock_area {
+        frame.render_widget(
+            Paragraph::new(current_clock_text())
+                .alignment(Alignment::Right)
+                .style(theme.text(theme.muted)),
+            clock_area,
+        );
+    }
     let status = if snapshot.status.is_empty() {
-        "↑/↓ 选择  Enter 分时图  r 刷新  Ctrl+Q 退出"
+        "↑/↓ 选择  Enter 分时图  h 摸鱼伪装  r 刷新  Ctrl+Q 退出"
     } else {
         &snapshot.status
     };
     frame.render_widget(Paragraph::new(status), chunks[2]);
+}
+
+fn inner_rect(area: Rect, borders: bool) -> Rect {
+    if !borders {
+        return area;
+    }
+    if area.width < 2 || area.height < 2 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_table_rows(
+    local: &UiLocalState,
+    area: Rect,
+    borders: bool,
+    has_header: bool,
+    row_height: u16,
+    offset: usize,
+    row_count: usize,
+    action: impl Fn(usize) -> ClickAction,
+) {
+    let inner = inner_rect(area, borders);
+    let header_height = u16::from(has_header);
+    if row_height == 0 || inner.height <= header_height {
+        return;
+    }
+    let visible = usize::from((inner.height - header_height) / row_height);
+    for line in 0..visible {
+        let row = offset + line;
+        if row >= row_count {
+            break;
+        }
+        local.push_click(
+            Rect::new(
+                inner.x,
+                inner.y + header_height + line as u16 * row_height,
+                inner.width,
+                row_height,
+            ),
+            action(row),
+        );
+    }
 }
 
 fn default_column_width(id: usize) -> u16 {
@@ -2625,7 +3231,8 @@ mod tests {
             Page::Constituents,
             Page::Settings,
         ] {
-            let snapshot = AppSnapshot::default();
+            let mut snapshot = AppSnapshot::default();
+            snapshot.terminal_style.page_shortcut_modifier = PageShortcutModifier::Alt;
             let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 16);
             let mut page = origin;
             let mut editing = Some(EditorBuffer::from("unsubmitted"));
@@ -2821,6 +3428,10 @@ mod tests {
     #[test]
     fn quote_page_has_no_brand_title_and_places_groups_below_table() {
         let snapshot = AppSnapshot {
+            terminal_style: soara_application::ui::TerminalStyle {
+                page_shortcut_modifier: PageShortcutModifier::Alt,
+                ..Default::default()
+            },
             groups: vec![soara_application::ui::GroupView {
                 name: "科技".into(),
                 ..Default::default()
@@ -3317,7 +3928,15 @@ mod tests {
         snapshot.terminal_style.disguise_mode = TerminalDisguiseMode::Blank;
         let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
         terminal
-            .draw(|frame| draw_disguise(frame, &snapshot, &[], "chenshu@host:~$ "))
+            .draw(|frame| {
+                draw_disguise(
+                    frame,
+                    &snapshot,
+                    &[],
+                    "chenshu@host:~$ ",
+                    snapshot.terminal_style.disguise_mode,
+                )
+            })
             .unwrap();
         let text: String = terminal
             .backend()
@@ -3347,7 +3966,15 @@ mod tests {
             ..Default::default()
         }];
         terminal
-            .draw(|frame| draw_disguise(frame, &snapshot, &[], "chenshu@host:~$ "))
+            .draw(|frame| {
+                draw_disguise(
+                    frame,
+                    &snapshot,
+                    &[],
+                    "chenshu@host:~$ ",
+                    snapshot.terminal_style.disguise_mode,
+                )
+            })
             .unwrap();
         let text: String = terminal
             .backend()
@@ -3705,8 +4332,8 @@ mod tests {
         let mut market_state = market::MarketState::default();
         let mut constituent_state = market::ConstituentState::default();
         let mut local = UiLocalState::default();
-        assert!(view.show_mas);
-        for expected in [false, true] {
+        assert!(!view.show_mas);
+        for expected in [true, false] {
             handle_key_state(
                 KeyCode::Char('a'),
                 KeyModifiers::NONE,
@@ -3783,5 +4410,454 @@ mod tests {
                 )
             })
             .unwrap();
+    }
+
+    #[test]
+    fn quote_page_clock_is_right_aligned_and_cursor_hides_when_idle() {
+        let snapshot = AppSnapshot {
+            terminal_style: soara_application::ui::TerminalStyle {
+                page_shortcut_modifier: PageShortcutModifier::Alt,
+                ..Default::default()
+            },
+            groups: vec![soara_application::ui::GroupView {
+                name: "科技".into(),
+                ..Default::default()
+            }],
+            rows: vec![QuoteRow {
+                code: "tdx:main:1:600000".into(),
+                name: "浦发银行".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut local = UiLocalState::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Quotes,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let clock: String = (52..60).map(|x| buffer[(x, 9)].symbol()).collect();
+        assert_eq!(clock.len(), 8);
+        let parts: Vec<_> = clock.split(':').collect();
+        assert_eq!(parts.len(), 3, "{clock:?}");
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_digit()))
+        );
+        assert!(buffer.content.iter().any(|cell| cell.symbol() == "›"));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
+
+        local.cursor_hidden = true;
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Quotes,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    true,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer.content.iter().any(|cell| cell.symbol() == "›"));
+        assert!(
+            !buffer
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
+    }
+
+    #[test]
+    fn h_shortcut_toggles_disguise_and_remembers_previous_mode() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.terminal_style.disguise_mode = TerminalDisguiseMode::Off;
+        let (bridge, _commands, _publisher) = UiBridge::channel(snapshot.clone(), 4);
+        let mut local = UiLocalState::default();
+        let mut page = Page::Quotes;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        for _ in 0..2 {
+            handle_key_state(
+                KeyCode::Char('h'),
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                &mut local,
+            );
+        }
+        assert_eq!(
+            local.effective_disguise(&snapshot),
+            TerminalDisguiseMode::Off
+        );
+        handle_key_state(
+            KeyCode::Char('h'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(
+            local.effective_disguise(&snapshot),
+            TerminalDisguiseMode::Blank
+        );
+        snapshot.terminal_style.disguise_mode = TerminalDisguiseMode::Processes;
+        local.disguise_override = None;
+        handle_key_state(
+            KeyCode::Char('h'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(
+            local.effective_disguise(&snapshot),
+            TerminalDisguiseMode::Off
+        );
+        handle_key_state(
+            KeyCode::Char('h'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(
+            local.effective_disguise(&snapshot),
+            TerminalDisguiseMode::Processes
+        );
+    }
+
+    #[test]
+    fn code_displays_omit_tdx_prefix_across_pages() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.terminal_style.page_shortcut_modifier = PageShortcutModifier::Alt;
+        snapshot.chart.name = "浦发银行".into();
+        snapshot.chart.code = "tdx:main:1:600000".into();
+        snapshot.chart.timeline = vec![soara_application::ui::TimelinePoint {
+            price: 10.0,
+            ..Default::default()
+        }];
+        snapshot.settings.watchlist = vec![soara_application::ui::WatchEntry {
+            code: "tdx:main:1:600000".into(),
+            name: "浦发银行".into(),
+            cost: None,
+        }];
+        snapshot.settings.available_indexes = vec![soara_application::ui::WatchEntry {
+            code: "tdx:main:1:000001".into(),
+            name: "上证指数".into(),
+            cost: None,
+        }];
+        snapshot.settings.groups = vec![soara_application::ui::GroupView {
+            name: "科技".into(),
+            codes: vec!["tdx:main:1:600000".into()],
+            is_all: false,
+        }];
+        for page in [
+            Page::Chart,
+            Page::Watchlist,
+            Page::Indexes,
+            Page::Groups,
+            Page::Alerts,
+        ] {
+            let buffer = render_themed_page(&snapshot, page, ThemeEnvironment::default());
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert!(!text.contains("tdx:main"), "{page:?}: {text}");
+        }
+        let buffer = render_themed_page(&snapshot, Page::Chart, ThemeEnvironment::default());
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("600000"));
+    }
+
+    #[test]
+    fn mouse_clicks_select_rows_open_charts_groups_and_menu_pages() {
+        let snapshot = AppSnapshot {
+            terminal_style: soara_application::ui::TerminalStyle {
+                page_shortcut_modifier: PageShortcutModifier::Alt,
+                ..Default::default()
+            },
+            groups: vec![
+                soara_application::ui::GroupView {
+                    name: "所有".into(),
+                    is_all: true,
+                    ..Default::default()
+                },
+                soara_application::ui::GroupView {
+                    name: "科技".into(),
+                    ..Default::default()
+                },
+            ],
+            rows: vec![
+                QuoteRow {
+                    code: "tdx:main:1:600000".into(),
+                    name: "浦发银行".into(),
+                    ..Default::default()
+                },
+                QuoteRow {
+                    code: "tdx:main:0:000001".into(),
+                    name: "平安银行".into(),
+                    ..Default::default()
+                },
+            ],
+            terminal_columns: vec![soara_application::ui::ColumnView {
+                id: 1,
+                title: "名称".into(),
+                visible: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 16);
+        let mut page = Page::Quotes;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Quotes,
+                    selected,
+                    section,
+                    None,
+                    option_focus,
+                    view,
+                    true,
+                    &mut market_state,
+                    &mut constituent_state,
+                    &local,
+                );
+            })
+            .unwrap();
+        let click_at = |local: &UiLocalState, action: ClickAction| {
+            let targets = local.click_targets.borrow();
+            let rect = targets
+                .iter()
+                .rev()
+                .find(|(_, candidate)| *candidate == action)
+                .map(|(rect, _)| *rect)
+                .unwrap_or_else(|| panic!("missing click target {action:?}"));
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            }
+        };
+        let row_click = click_at(&local, ClickAction::QuoteRow(1));
+        handle_mouse(
+            row_click,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(selected, 1);
+        handle_mouse(
+            row_click,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(page, Page::Chart);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::OpenChart { code, .. }) if code == "tdx:main:0:000001"
+        ));
+        // 返回首页并点击分组与底部菜单。
+        page = Page::Quotes;
+        let group_click = click_at(&local, ClickAction::Group(1));
+        handle_mouse(
+            group_click,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SelectGroup(name)) if name == "科技"
+        ));
+        let menu_click = click_at(&local, ClickAction::Page(Page::Market));
+        handle_mouse(
+            menu_click,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(page, Page::Market);
+    }
+
+    #[test]
+    fn mouse_click_chart_period_button_sends_period_command() {
+        let snapshot = AppSnapshot::default();
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut local = UiLocalState::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Chart,
+                    0,
+                    0,
+                    None,
+                    0,
+                    CandleViewport::default(),
+                    false,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                );
+            })
+            .unwrap();
+        let rect = local
+            .click_targets
+            .borrow()
+            .iter()
+            .find(|(_, action)| *action == ClickAction::ChartPeriod(ChartPeriod::Week))
+            .map(|(rect, _)| *rect)
+            .unwrap();
+        let mut page = Page::Chart;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetChartPeriod {
+                period: ChartPeriod::Week,
+                hover: false
+            })
+        ));
     }
 }

@@ -561,6 +561,7 @@ impl Runtime {
                 .terminal_page_shortcut_modifier
                 .as_str()
             {
+                "command" => PageShortcutModifier::Command,
                 "ctrl_alt" => PageShortcutModifier::CtrlAlt,
                 "function_keys" => PageShortcutModifier::FunctionKeys,
                 _ => PageShortcutModifier::Alt,

@@ -11,6 +11,7 @@ soara-domain.workspace = true
 crossterm = "0.28"
 ratatui = "0.29"
 serde_json.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true

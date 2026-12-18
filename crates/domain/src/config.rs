@@ -47,6 +47,34 @@ impl QuoteColumn {
     }
 }
 
+/// 终端行情表默认显示的列：名称、价格、涨跌幅、涨跌额、涨速、成本收益。
+pub fn default_terminal_visible_columns() -> Vec<i32> {
+    vec![
+        QuoteColumn::Name.id(),
+        QuoteColumn::Price.id(),
+        QuoteColumn::Pct.id(),
+        QuoteColumn::Change.id(),
+        QuoteColumn::RiseSpeed.id(),
+        QuoteColumn::CostPct.id(),
+    ]
+}
+
+/// 终端默认列顺序，确保默认显示列按需求顺序排列。
+pub fn default_terminal_column_order() -> Vec<i32> {
+    vec![
+        QuoteColumn::Name.id(),
+        QuoteColumn::Price.id(),
+        QuoteColumn::Pct.id(),
+        QuoteColumn::Change.id(),
+        QuoteColumn::RiseSpeed.id(),
+        QuoteColumn::CostPct.id(),
+        QuoteColumn::Code.id(),
+        QuoteColumn::Indicator.id(),
+        QuoteColumn::Cost.id(),
+        QuoteColumn::BreakevenGain.id(),
+    ]
+}
+
 mod int_key_map {
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
     use std::collections::BTreeMap;
@@ -393,20 +421,27 @@ impl Default for AppearanceConfig {
             column_order: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
             column_max_widths: QuoteColumn::ALL.into_iter().map(|c| (c.id(), 0)).collect(),
             column_widths: BTreeMap::new(),
-            terminal_visible_columns: vec![1, 2, 3],
-            terminal_column_order: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
-            terminal_column_widths: BTreeMap::from([(1, 16), (2, 12), (3, 12)]),
+            terminal_visible_columns: default_terminal_visible_columns(),
+            terminal_column_order: default_terminal_column_order(),
+            terminal_column_widths: BTreeMap::from([
+                (1, 16),
+                (2, 12),
+                (3, 12),
+                (4, 10),
+                (7, 12),
+                (9, 10),
+            ]),
             terminal_tone_columns: QuoteColumn::ALL.into_iter().map(QuoteColumn::id).collect(),
             terminal_show_header: true,
             terminal_show_borders: true,
             terminal_show_grid: false,
             terminal_bold: false,
             terminal_color_enabled: true,
-            terminal_disguise_choice: Some("blank".into()),
+            terminal_disguise_choice: Some("off".into()),
             terminal_disguise_enabled: None,
-            terminal_disguise_mode: "blank".into(),
-            terminal_page_shortcut_modifier: "alt".into(),
-            terminal_theme: "auto".into(),
+            terminal_disguise_mode: "off".into(),
+            terminal_page_shortcut_modifier: default_terminal_page_shortcut_modifier().into(),
+            terminal_theme: "dark".into(),
             floating_window_padding_px: f64::from(FLOATING_WINDOW_PADDING_PX),
             tray_icon_path: String::new(),
             window_rect: Rect::new(120, 120, 760, 280),
@@ -442,16 +477,17 @@ impl AppearanceConfig {
             .to_ascii_lowercase()
             .as_str()
         {
+            "command" => "command",
             "ctrl_alt" => "ctrl_alt",
             "function_keys" => "function_keys",
             _ => "alt",
         }
         .into();
         self.terminal_theme = match self.terminal_theme.trim().to_ascii_lowercase().as_str() {
+            "auto" => "auto",
             "light" => "light",
-            "dark" => "dark",
             "custom" => "custom",
-            _ => "auto",
+            _ => "dark",
         }
         .into();
         self.transparent_background_opacity = self.transparent_background_opacity.clamp(0, 100);
@@ -480,11 +516,7 @@ impl AppearanceConfig {
         self.terminal_visible_columns
             .retain(|id| QuoteColumn::from_id(*id).is_some() && seen.insert(*id));
         if self.terminal_visible_columns.is_empty() {
-            self.terminal_visible_columns = vec![
-                QuoteColumn::Name.id(),
-                QuoteColumn::Price.id(),
-                QuoteColumn::Pct.id(),
-            ];
+            self.terminal_visible_columns = default_terminal_visible_columns();
         }
         self.terminal_column_order = normalized_column_order(&self.terminal_column_order);
         self.terminal_column_widths
@@ -512,10 +544,18 @@ impl AppearanceConfig {
 
 fn normalize_terminal_disguise_choice(value: &str) -> &'static str {
     match value.trim().to_ascii_lowercase().as_str() {
-        "off" => "off",
+        "blank" => "blank",
         "processes" => "processes",
         "simple" => "simple",
-        _ => "blank",
+        _ => "off",
+    }
+}
+
+pub fn default_terminal_page_shortcut_modifier() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "command"
+    } else {
+        "alt"
     }
 }
 
@@ -548,10 +588,10 @@ impl Default for ChartConfig {
             timeline_chart_enabled: true,
             timeline_chart_hover_delay_ms: 500,
             daily_kline_days: 60,
-            daily_kline_ma_periods: vec![5, 10, 20, 30],
+            daily_kline_ma_periods: vec![5, 10, 20],
             market_breadth_enabled: true,
             timeline_chart_fixed_range_enabled: false,
-            timeline_chart_candle_style: "hollow".into(),
+            timeline_chart_candle_style: "solid".into(),
             timeline_chart_adjustment: "forward".into(),
             timeline_chart_bg_color: Color::rgba(14, 18, 24, 238),
             timeline_chart_grid_color: Color::rgba(255, 255, 255, 45),
@@ -782,10 +822,10 @@ pub fn normalize_user_agent_mode(raw: &str) -> &'static str {
     }
 }
 pub fn normalize_timeline_candle_style(raw: &str) -> &'static str {
-    if raw.trim().eq_ignore_ascii_case("solid") {
-        "solid"
-    } else {
+    if raw.trim().eq_ignore_ascii_case("hollow") {
         "hollow"
+    } else {
+        "solid"
     }
 }
 /// K 线复权设置；未知值回落到默认的前复权。

@@ -1,13 +1,13 @@
 //! Chart rendering and indicator preparation for the terminal adapter.
 
-use super::CandleViewport;
 #[cfg(test)]
 use super::theme::ThemeEnvironment;
 use super::theme::{ChartPalette, Theme};
+use super::{CandleViewport, ClickAction, UiLocalState, short_code};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     symbols,
     text::{Line, Span},
     widgets::{
@@ -15,7 +15,7 @@ use ratatui::{
         canvas::{Canvas, Context, Line as CanvasLine, Rectangle},
     },
 };
-use soara_application::ui::{AppSnapshot, Candle, ChartPeriod, ChartTradePeriod, ChartView};
+use soara_application::ui::{AppSnapshot, Candle, ChartPeriod, ChartTradePeriod, ChartView, Tone};
 use soara_domain::chart::{
     VolumeDirection, candle_body_filled, moving_average_color, moving_average_values,
 };
@@ -37,6 +37,7 @@ pub(super) fn draw_chart(
         snapshot,
         candle_view,
         super::resolve_theme(ThemeEnvironment::default(), snapshot),
+        &UiLocalState::default(),
     );
 }
 
@@ -46,6 +47,7 @@ pub(super) fn draw_chart_with_theme(
     snapshot: &AppSnapshot,
     candle_view: CandleViewport,
     theme: Theme,
+    local: &UiLocalState,
 ) {
     let chart = &snapshot.chart;
     let palette = theme.chart(&chart.style);
@@ -58,17 +60,16 @@ pub(super) fn draw_chart_with_theme(
             Constraint::Length(1),
         ])
         .split(area);
-    let change = snapshot
-        .rows
-        .iter()
-        .find(|row| row.code == chart.code)
-        .and_then(|row| row.cells.get(3))
-        .map(|cell| cell.text.as_str())
-        .unwrap_or("--");
     let last_price = if chart.period.is_timeline() {
         chart.timeline.last().map(|point| point.price)
     } else {
         chart.candles.last().map(|candle| candle.close)
+    };
+    let (change, change_tone) = chart_change(snapshot, chart, last_price);
+    let tone_color = match change_tone {
+        Tone::Up => palette.up,
+        Tone::Down => palette.down,
+        _ => palette.foreground,
     };
     let show_cost = chart.period.is_timeline() && chart.cost.is_some();
     let header = Layout::horizontal([
@@ -76,35 +77,23 @@ pub(super) fn draw_chart_with_theme(
         Constraint::Length(if show_cost { 24 } else { 0 }),
     ])
     .split(chunks[0]);
-    let left = if show_cost {
-        vec![
-            Line::styled(
-                format!(
-                    "{} ({})  {}",
-                    chart.name,
-                    chart.code,
-                    period_name(chart.period),
-                ),
-                theme.heading(),
-            ),
-            Line::styled(
-                format!("最新 {}  涨跌 {}", price_text(last_price), change),
-                theme.heading(),
-            ),
-        ]
-    } else {
-        vec![Line::styled(
+    let price_style = palette.style().fg(tone_color).add_modifier(Modifier::BOLD);
+    let left = vec![
+        Line::styled(
             format!(
-                "{} ({})  {}  最新 {}  涨跌 {}",
+                "{} ({})  {}",
                 chart.name,
-                chart.code,
+                short_code(&chart.code),
                 period_name(chart.period),
-                price_text(last_price),
-                change,
             ),
             theme.heading(),
-        )]
-    };
+        ),
+        Line::from(vec![
+            Span::styled(price_text(last_price), price_style),
+            Span::raw("  "),
+            Span::styled(format!("涨跌 {change}"), price_style),
+        ]),
+    ];
     frame.render_widget(Paragraph::new(left), header[0]);
     if show_cost
         && let Some(cost) = header[1]
@@ -136,20 +125,53 @@ pub(super) fn draw_chart_with_theme(
     } else {
         draw_candles(frame, chunks[1], chart, candle_view, palette);
     }
-    let ma_hint = if chart.period.is_timeline() {
+    let timeline = chart.period.is_timeline();
+    let ma_hint = if timeline {
         ""
     } else if candle_view.show_mas {
         "a 均线:开  "
     } else {
         "a 均线:关  "
     };
-    frame.render_widget(
-        Paragraph::new(format!(
-            "t 分时 5 五日 d 日K w 周K m 月K  {ma_hint}+ 放大 - 缩小 ←/→ 平移 Esc 返回"
-        ))
-        .style(palette.style()),
-        chunks[2],
-    );
+    let tokens: Vec<(&str, Option<ClickAction>)> = vec![
+        (
+            "t 分时 ",
+            Some(ClickAction::ChartPeriod(ChartPeriod::Timeline)),
+        ),
+        (
+            "5 五日 ",
+            Some(ClickAction::ChartPeriod(ChartPeriod::FiveDay)),
+        ),
+        ("d 日K ", Some(ClickAction::ChartPeriod(ChartPeriod::Day))),
+        ("w 周K ", Some(ClickAction::ChartPeriod(ChartPeriod::Week))),
+        (
+            "m 月K  ",
+            Some(ClickAction::ChartPeriod(ChartPeriod::Month)),
+        ),
+        (ma_hint, (!timeline).then_some(ClickAction::ChartToggleMa)),
+        ("+ 放大 ", Some(ClickAction::ChartZoom(true))),
+        ("- 缩小 ", Some(ClickAction::ChartZoom(false))),
+        ("←/→ 平移 Esc 返回", None),
+    ];
+    let footer_area = chunks[2];
+    let mut footer_x = footer_area.x;
+    let mut footer_spans = Vec::new();
+    for (text, action) in tokens {
+        if text.is_empty() {
+            continue;
+        }
+        let width = Span::raw(text).width() as u16;
+        if let Some(action) = action
+            && footer_x < footer_area.right()
+            && width > 0
+        {
+            let clipped = width.min(footer_area.right().saturating_sub(footer_x));
+            local.push_click(Rect::new(footer_x, footer_area.y, clipped, 1), action);
+        }
+        footer_spans.push(Span::styled(text, palette.style()));
+        footer_x = footer_x.saturating_add(width);
+    }
+    frame.render_widget(Paragraph::new(Line::from(footer_spans)), footer_area);
     // Wide glyph continuation cells and canvas internals can reset inherited
     // colors. Restore only defaults inside this chart; Auto stays terminal-native.
     for y in area.y..area.bottom() {
@@ -214,6 +236,42 @@ fn price_text(price: Option<f64>) -> String {
         .filter(|price| price.is_finite())
         .map(|price| format!("{price:.2}"))
         .unwrap_or_else(|| "--".into())
+}
+
+fn chart_change(
+    snapshot: &AppSnapshot,
+    chart: &ChartView,
+    last_price: Option<f64>,
+) -> (String, Tone) {
+    if let Some(cell) = snapshot
+        .rows
+        .iter()
+        .find(|row| row.code == chart.code)
+        .and_then(|row| row.cells.get(3))
+        && !cell.text.is_empty()
+        && cell.text != "--"
+    {
+        return (cell.text.clone(), cell.tone);
+    }
+    if let (Some(price), Some(pre_close)) = (
+        last_price.filter(|price| price.is_finite()),
+        chart
+            .pre_close
+            .filter(|price| price.is_finite() && *price > 0.0),
+    ) {
+        let pct = (price / pre_close - 1.0) * 100.0;
+        if pct.is_finite() {
+            let tone = if pct > 0.0 {
+                Tone::Up
+            } else if pct < 0.0 {
+                Tone::Down
+            } else {
+                Tone::Neutral
+            };
+            return (format!("{pct:+.2}%"), tone);
+        }
+    }
+    ("--".into(), Tone::Muted)
 }
 
 pub(super) fn trade_axis_length(periods: &[ChartTradePeriod]) -> f64 {
@@ -423,10 +481,6 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
         frame,
         area,
         vec![
-            Span::styled(
-                format!("价格 {}  ", price_text(last.map(|point| point.price))),
-                palette.price,
-            ),
             Span::styled(
                 format!(
                     "均价 {}  ",
@@ -1088,6 +1142,7 @@ mod tests {
                             &snapshot,
                             CandleViewport::default(),
                             theme,
+                            &UiLocalState::default(),
                         )
                     })
                     .unwrap();
@@ -1438,14 +1493,20 @@ mod tests {
             .map(|cell| cell.symbol())
             .filter(|symbol| !symbol.chars().all(char::is_whitespace))
             .collect::<String>();
-        for value in ["价格10.00", "均价9.50", "昨收9.00", "09:30", "15:00"] {
+        for value in ["涨跌+11.11%", "均价9.50", "昨收9.00", "09:30", "15:00"] {
             assert!(text.contains(value), "missing {value}\n{text}");
         }
+        assert!(!text.contains("最新"), "{text}");
+        assert!(!text.contains("价格10.00"), "{text}");
         snapshot.chart.period = ChartPeriod::Day;
         snapshot.chart.candles = vec![candle(10.0); 260];
         snapshot.chart.style.ma_periods = vec![5, 60, 250];
+        let view = CandleViewport {
+            show_mas: true,
+            ..CandleViewport::default()
+        };
         terminal
-            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, view))
             .unwrap();
         let text = terminal
             .backend()
@@ -1457,6 +1518,101 @@ mod tests {
             .collect::<String>();
         for value in ["MA510.00", "MA6010.00", "MA25010.00"] {
             assert!(text.contains(value), "missing {value}\n{text}");
+        }
+    }
+
+    #[test]
+    fn header_merges_price_bold_with_change_color_without_latest_or_price_labels() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.name = "浦发银行".into();
+        snapshot.chart.code = "tdx:main:1:600000".into();
+        snapshot.chart.pre_close = Some(10.0);
+        snapshot.chart.timeline = vec![TimelinePoint {
+            price: 11.0,
+            average: Some(10.5),
+            ..Default::default()
+        }];
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let line = |y: u16| -> String {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .chars()
+                .filter(|character| !character.is_whitespace())
+                .collect()
+        };
+        let first = line(0);
+        let second = line(1);
+        assert!(first.contains("浦发银行(600000)分时"), "{first:?}");
+        assert!(!first.contains("tdx:main"));
+        assert!(!second.contains("最新"), "{second:?}");
+        assert_eq!(second.matches("11.00").count(), 1, "{second:?}");
+        assert!(second.contains("涨跌+10.00%"), "{second:?}");
+        let all: String = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        assert!(!all.contains("价格11.00"));
+        assert!(all.contains("均价10.50"), "{all}");
+        assert!(all.contains("昨收10.00"), "{all}");
+        let palette = test_palette(&snapshot.chart);
+        // Find the buffer cell corresponding to the price glyph.
+        let x = (0..buffer.area.width)
+            .position(|x| {
+                (0..5)
+                    .map(|offset| buffer[(x + offset, 1)].symbol())
+                    .collect::<String>()
+                    == "11.00"
+            })
+            .unwrap() as u16;
+        let price_cell = &buffer[(x, 1)];
+        assert_eq!(price_cell.fg, palette.up);
+        assert!(price_cell.modifier.contains(Modifier::BOLD));
+        let change_x = (0..buffer.area.width)
+            .position(|x| buffer[(x, 1)].symbol() == "涨")
+            .unwrap() as u16;
+        let change_cell = &buffer[(change_x, 1)];
+        assert_eq!(change_cell.fg, palette.up);
+
+        // 五日、周、月与日 K 使用同一两行标题布局。
+        snapshot.chart.period = ChartPeriod::Day;
+        snapshot.chart.candles = vec![candle(11.0)];
+        snapshot.chart.pre_close = Some(10.0);
+        for period in [
+            ChartPeriod::FiveDay,
+            ChartPeriod::Day,
+            ChartPeriod::Week,
+            ChartPeriod::Month,
+        ] {
+            snapshot.chart.period = period;
+            if period == ChartPeriod::FiveDay {
+                snapshot.chart.timeline = vec![TimelinePoint {
+                    price: 11.0,
+                    average: Some(10.5),
+                    ..Default::default()
+                }];
+            }
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal
+                .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let second: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, 1)].symbol())
+                .collect::<String>()
+                .chars()
+                .filter(|character| !character.is_whitespace())
+                .collect();
+            assert!(second.contains("涨跌"), "{period:?}: {second:?}");
+            assert!(!second.contains("最新"), "{period:?}: {second:?}");
         }
     }
 }

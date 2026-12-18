@@ -130,28 +130,38 @@ pub struct WindowRect {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalDisguiseMode {
-    Off,
     #[default]
+    Off,
     Blank,
     Processes,
     Simple,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageShortcutModifier {
-    #[default]
     Alt,
+    Command,
     CtrlAlt,
     FunctionKeys,
+}
+
+impl Default for PageShortcutModifier {
+    fn default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Command
+        } else {
+            Self::Alt
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalTheme {
-    #[default]
     Auto,
     Light,
+    #[default]
     Dark,
     Custom,
 }
@@ -177,9 +187,9 @@ impl Default for TerminalStyle {
             show_grid: false,
             bold: false,
             color_enabled: true,
-            disguise_mode: TerminalDisguiseMode::Blank,
-            page_shortcut_modifier: PageShortcutModifier::Alt,
-            theme: TerminalTheme::Auto,
+            disguise_mode: TerminalDisguiseMode::Off,
+            page_shortcut_modifier: PageShortcutModifier::default(),
+            theme: TerminalTheme::Dark,
         }
     }
 }
@@ -412,11 +422,11 @@ impl Default for ChartStyle {
             up: 0xff595eff,
             down: 0x4eba70ff,
             cost: 0xd66823ff,
-            solid_candles: false,
+            solid_candles: true,
             adjustment: KlineAdjustment::default(),
             fixed_range: false,
             default_count: 60,
-            ma_periods: vec![5, 10, 20, 30],
+            ma_periods: vec![5, 10, 20],
         }
     }
 }

@@ -5,10 +5,13 @@ fn terminal_preferences_default_and_migrate_legacy_disguise_with_new_choice_prec
     let fresh = Config::default().normalized();
     assert_eq!(
         fresh.appearance.terminal_disguise_choice.as_deref(),
-        Some("blank")
+        Some("off")
     );
-    assert_eq!(fresh.appearance.terminal_page_shortcut_modifier, "alt");
-    assert_eq!(fresh.appearance.terminal_theme, "auto");
+    assert_eq!(
+        fresh.appearance.terminal_page_shortcut_modifier,
+        default_terminal_page_shortcut_modifier()
+    );
+    assert_eq!(fresh.appearance.terminal_theme, "dark");
 
     let legacy_off: Config = serde_json::from_value(serde_json::json!({
         "appearance": {
@@ -61,7 +64,7 @@ fn terminal_preferences_default_and_migrate_legacy_disguise_with_new_choice_prec
 
 #[test]
 fn terminal_preferences_normalize_and_roundtrip_all_choices() {
-    for modifier in ["alt", "ctrl_alt", "function_keys"] {
+    for modifier in ["command", "alt", "ctrl_alt", "function_keys"] {
         for theme in ["auto", "light", "dark", "custom"] {
             for disguise in ["off", "blank", "processes", "simple"] {
                 let config: Config = serde_json::from_value(serde_json::json!({
@@ -94,10 +97,10 @@ fn terminal_preferences_normalize_and_roundtrip_all_choices() {
     invalid.appearance.terminal_disguise_choice = Some("invalid".into());
     invalid.normalize();
     assert_eq!(invalid.appearance.terminal_page_shortcut_modifier, "alt");
-    assert_eq!(invalid.appearance.terminal_theme, "auto");
+    assert_eq!(invalid.appearance.terminal_theme, "dark");
     assert_eq!(
         invalid.appearance.terminal_disguise_choice.as_deref(),
-        Some("blank")
+        Some("off")
     );
     invalid.appearance.terminal_page_shortcut_modifier = " CTRL_ALT ".into();
     invalid.appearance.terminal_theme = " LIGHT ".into();
@@ -121,9 +124,9 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert_eq!(cfg.refresh.quote_snapshot_secs, 3);
     assert_eq!(cfg.refresh.daily_kline_refresh_secs, 2);
     assert_eq!(cfg.chart.daily_kline_days, 60);
-    assert_eq!(cfg.chart.daily_kline_ma_periods, vec![5, 10, 20, 30]);
+    assert_eq!(cfg.chart.daily_kline_ma_periods, vec![5, 10, 20]);
     assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 500);
-    assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert_eq!(cfg.chart.timeline_chart_candle_style, "solid");
     assert_eq!(cfg.chart.timeline_chart_adjustment, "forward");
     assert!(cfg.tdx.main_auto_select && cfg.tdx.ex_auto_select);
     assert!(cfg.tdx.main_server_pool.is_empty() && cfg.tdx.ex_server_pool.is_empty());
@@ -148,26 +151,32 @@ fn defaults_and_persisted_column_ids_match_old_app() {
             QuoteColumn::RiseSpeed
         ]
     );
-    assert_eq!(cfg.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert_eq!(
+        cfg.appearance.terminal_visible_columns,
+        vec![1, 2, 3, 4, 9, 7]
+    );
     assert!(cfg.appearance.terminal_show_header);
     assert!(cfg.appearance.terminal_show_borders);
     assert!(!cfg.appearance.terminal_show_grid);
     assert!(!cfg.appearance.terminal_bold);
     assert!(cfg.appearance.terminal_color_enabled);
-    assert_eq!(cfg.appearance.terminal_disguise_mode, "blank");
+    assert_eq!(cfg.appearance.terminal_disguise_mode, "off");
     assert_eq!(cfg.appearance.terminal_column_widths[&1], 16);
     assert_eq!(
         cfg.appearance.terminal_tone_columns,
         (0..10).collect::<Vec<_>>()
     );
     let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
-    assert_eq!(legacy.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert_eq!(
+        legacy.appearance.terminal_visible_columns,
+        vec![1, 2, 3, 4, 9, 7]
+    );
     assert!(legacy.appearance.terminal_show_header);
     assert!(legacy.appearance.terminal_show_borders);
     assert!(!legacy.appearance.terminal_show_grid);
     assert!(!legacy.appearance.terminal_bold);
     assert!(legacy.appearance.terminal_color_enabled);
-    assert_eq!(legacy.appearance.terminal_disguise_mode, "blank");
+    assert_eq!(legacy.appearance.terminal_disguise_mode, "off");
     assert_eq!(
         legacy.appearance.terminal_tone_columns,
         (0..10).collect::<Vec<_>>()
@@ -354,18 +363,21 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     assert_eq!(cfg.appearance.terminal_column_order[..3], [3, 1, 0]);
     assert_eq!(
         cfg.appearance.terminal_column_widths,
-        [(1, 16), (3, 60)].into()
+        [(1, 16), (3, 60), (4, 10), (7, 12), (9, 10)].into()
     );
     assert_eq!(cfg.appearance.terminal_tone_columns, vec![3, 2]);
     cfg.appearance.terminal_visible_columns.clear();
     cfg.normalize();
-    assert_eq!(cfg.appearance.terminal_visible_columns, vec![1, 2, 3]);
+    assert_eq!(
+        cfg.appearance.terminal_visible_columns,
+        vec![1, 2, 3, 4, 9, 7]
+    );
     assert_eq!(cfg.chart.daily_kline_days, 800);
     assert_eq!(cfg.chart.timeline_chart_hover_delay_ms, 10000);
     assert_eq!(cfg.chart.daily_kline_ma_periods, vec![10, 60, 250]);
-    assert_eq!(cfg.chart.timeline_chart_candle_style, "hollow");
+    assert_eq!(cfg.chart.timeline_chart_candle_style, "solid");
     assert_eq!(cfg.chart.timeline_chart_adjustment, "backward");
-    assert_eq!(cfg.appearance.terminal_disguise_mode, "blank");
+    assert_eq!(cfg.appearance.terminal_disguise_mode, "off");
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
     assert_eq!(cfg.watch.hot_sector_count, 1);
