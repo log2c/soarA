@@ -137,23 +137,13 @@ pub enum TerminalDisguiseMode {
     Simple,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageShortcutModifier {
     Alt,
-    Command,
     CtrlAlt,
+    #[default]
     FunctionKeys,
-}
-
-impl Default for PageShortcutModifier {
-    fn default() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Command
-        } else {
-            Self::Alt
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

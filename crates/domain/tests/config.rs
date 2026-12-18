@@ -64,7 +64,7 @@ fn terminal_preferences_default_and_migrate_legacy_disguise_with_new_choice_prec
 
 #[test]
 fn terminal_preferences_normalize_and_roundtrip_all_choices() {
-    for modifier in ["command", "alt", "ctrl_alt", "function_keys"] {
+    for modifier in ["alt", "ctrl_alt", "function_keys"] {
         for theme in ["auto", "light", "dark", "custom"] {
             for disguise in ["off", "blank", "processes", "simple"] {
                 let config: Config = serde_json::from_value(serde_json::json!({
@@ -96,11 +96,20 @@ fn terminal_preferences_normalize_and_roundtrip_all_choices() {
     invalid.appearance.terminal_theme = "invalid".into();
     invalid.appearance.terminal_disguise_choice = Some("invalid".into());
     invalid.normalize();
-    assert_eq!(invalid.appearance.terminal_page_shortcut_modifier, "alt");
+    assert_eq!(
+        invalid.appearance.terminal_page_shortcut_modifier,
+        "function_keys"
+    );
     assert_eq!(invalid.appearance.terminal_theme, "dark");
     assert_eq!(
         invalid.appearance.terminal_disguise_choice.as_deref(),
         Some("off")
+    );
+    invalid.appearance.terminal_page_shortcut_modifier = "command".into();
+    invalid.normalize();
+    assert_eq!(
+        invalid.appearance.terminal_page_shortcut_modifier,
+        "function_keys"
     );
     invalid.appearance.terminal_page_shortcut_modifier = " CTRL_ALT ".into();
     invalid.appearance.terminal_theme = " LIGHT ".into();

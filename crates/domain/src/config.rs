@@ -477,10 +477,10 @@ impl AppearanceConfig {
             .to_ascii_lowercase()
             .as_str()
         {
-            "command" => "command",
+            "alt" => "alt",
             "ctrl_alt" => "ctrl_alt",
-            "function_keys" => "function_keys",
-            _ => "alt",
+            "function_keys" | "command" => "function_keys",
+            _ => "function_keys",
         }
         .into();
         self.terminal_theme = match self.terminal_theme.trim().to_ascii_lowercase().as_str() {
@@ -552,11 +552,7 @@ fn normalize_terminal_disguise_choice(value: &str) -> &'static str {
 }
 
 pub fn default_terminal_page_shortcut_modifier() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "command"
-    } else {
-        "alt"
-    }
+    "function_keys"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

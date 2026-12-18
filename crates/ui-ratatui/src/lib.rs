@@ -564,11 +564,6 @@ fn page_shortcut_target(
             KeyCode::Char('0') => 9,
             _ => return None,
         },
-        PageShortcutModifier::Command if modifiers == KeyModifiers::SUPER => match key {
-            KeyCode::Char(character @ '1'..='9') => character.to_digit(10)? as usize - 1,
-            KeyCode::Char('0') => 9,
-            _ => return None,
-        },
         PageShortcutModifier::CtrlAlt
             if modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
@@ -2699,8 +2694,6 @@ fn draw_function_menu(
             let label = match modifier {
                 PageShortcutModifier::Alt if compact => format!("A{digit}"),
                 PageShortcutModifier::Alt => format!("Alt+{digit}"),
-                PageShortcutModifier::Command if compact => format!("⌘{digit}"),
-                PageShortcutModifier::Command => format!("Cmd+{digit}"),
                 PageShortcutModifier::CtrlAlt if compact => format!("CA{digit}"),
                 PageShortcutModifier::CtrlAlt => format!("Ctrl+Alt+{digit}"),
                 PageShortcutModifier::FunctionKeys if digit == "0" => "F10".to_owned(),

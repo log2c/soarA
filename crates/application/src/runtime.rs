@@ -561,10 +561,9 @@ impl Runtime {
                 .terminal_page_shortcut_modifier
                 .as_str()
             {
-                "command" => PageShortcutModifier::Command,
+                "alt" => PageShortcutModifier::Alt,
                 "ctrl_alt" => PageShortcutModifier::CtrlAlt,
-                "function_keys" => PageShortcutModifier::FunctionKeys,
-                _ => PageShortcutModifier::Alt,
+                _ => PageShortcutModifier::FunctionKeys,
             },
             theme: match self.config.appearance.terminal_theme.as_str() {
                 "light" => TerminalTheme::Light,

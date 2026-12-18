@@ -50,7 +50,7 @@ soarA 是面向 macOS、Windows 和 Linux 的 Ratatui 终端看盘工具：自�
 
 ## 快捷操作
 
-- `Cmd+1`–`Cmd+0`（macOS 默认；其他平台默认 `Alt+数字`）：行情、设置、市场、自选、分组、提醒、更新、同步、诊断、指数；可在“样式”中改用 `Alt`、`Ctrl+Alt+数字` 或 `F1`–`F10`。
+- `F1`–`F10`（全平台默认）：行情、设置、市场、自选、分组、提醒、更新、同步、诊断、指数；可在“样式”中改用 `Alt+数字` 或 `Ctrl+Alt+数字`。
 - 方向键或 `j`/`k` 选择，Enter 打开/编辑；图表用 `t`/`5`/`d`/`w`/`m` 切换分时、五日、日 K、周 K、月 K，`+`/`-` 缩放，`a` 开关均线（K 线默认不显示均线，默认勾选 MA5/10/20），`Esc`/`q` 返回上一页。
 - 首页普通数字键切换分组，底部分组行右侧显示当前时间；首页按 `q` 不退出以避免误触，`Ctrl+Q`/`Ctrl+C` 退出。
 - 首页按 `h` 开关“摸鱼伪装 / 简洁模式”；伪装只作用于首页，按住空格临时显示真实行情。聚焦光标静止约 3 秒后自动隐藏，键盘或鼠标操作后恢复。
@@ -60,7 +60,7 @@ soarA 是面向 macOS、Windows 和 Linux 的 Ratatui 终端看盘工具：自�
 
 从 [GitHub Releases](https://github.com/log2c/soarA/releases) 下载对应平台的压缩包并解压。终端中运行 `soara`（Windows 为 `soara.exe`）；macOS 的 `SoarA.app` 会在 Terminal.app 中启动 TUI。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端。
 
-macOS 默认使用 `Cmd+数字` 切换页面，若终端拦截该组合键可在“样式 → 页面快捷键修饰键”改用 `Alt`、`Ctrl+Alt` 或功能键；Terminal.app 使用 `Alt+数字` 需开启“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。
+全平台默认使用 `F1`–`F10` 切换页面；部分终端或系统可能截获功能键（需要 `Fn` 键配合），可在“样式 → 页面快捷键修饰键”改用 `Alt+数字` 或 `Ctrl+Alt+数字`。Terminal.app 使用 `Alt+数字` 需开启“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。
 
 ## 从源码构建
 

@@ -6,7 +6,7 @@
 
 macOS 需要 Command Line Tools；Windows 使用 Visual Studio 2022 C++ Build Tools、Windows SDK 和 MSVC Rust target。无需 GPU、Metal 或桌面 UI toolkit。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端；终端字体应覆盖中文与方框绘图字符。当前发布与原生 CI 构建目标为 macOS arm64 和 Windows x86_64；Linux 可从源码构建。
 
-macOS 默认页面快捷键为 `Cmd+数字`；其他平台和可配置选项包括 `Alt`、`Ctrl+Alt` 与 `F1`–`F10`，在“样式 → 页面快捷键修饰键”中修改。终端或系统可能截获组合键；`Alt+数字` 在 Terminal.app 中依赖“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”，功能键也可能需要系统设置或 `Fn` 键配合。字体、字号、窗口大小和透明度由终端设置控制。终端启用鼠标捕获以支持点击操作。
+全平台默认页面快捷键为 `F1`–`F10`，可在“样式 → 页面快捷键修饰键”中改用 `Alt+数字` 或 `Ctrl+Alt+数字`。终端或系统可能截获功能键，需要系统设置或 `Fn` 键配合；`Alt+数字` 在 Terminal.app 中依赖“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。字体、字号、窗口大小和透明度由终端设置控制。终端启用鼠标捕获以支持点击操作。
 
 ## tdx 依赖
 
@@ -47,7 +47,7 @@ cargo run -p soara --locked -- --data-dir /tmp/soara-dev --check
 
 `--settings` 在同一个终端会话中直接进入设置页，`--market` 进入市场页；普通启动进入行情首页。程序日志写入文件，不混入 TUI 输出。隔离路径为 `<目录>/config/config.toml`、`<目录>/data/watchlist.yaml` 与 `<目录>/logs/`。
 
-默认页面快捷键在 macOS 为 `Cmd+1` 行情、`Cmd+2` 设置、`Cmd+3` 市场、`Cmd+4` 自选、`Cmd+5` 分组、`Cmd+6` 提醒、`Cmd+7` 更新、`Cmd+8` 同步、`Cmd+9` 诊断、`Cmd+0` 指数；其他平台默认 `Alt+数字`。可在样式中改用 `Command`、`Alt`、`Ctrl+Alt+数字` 或 `F1`–`F10`。
+默认页面快捷键为 `F1` 行情、`F2` 设置、`F3` 市场、`F4` 自选、`F5` 分组、`F6` 提醒、`F7` 更新、`F8` 同步、`F9` 诊断、`F10` 指数。可在样式中改用 `Alt+数字` 或 `Ctrl+Alt+数字`。
 
 其他常用操作：
 
@@ -101,7 +101,7 @@ pwsh -File scripts/package-windows.ps1
 在 macOS Terminal.app 与 Windows Terminal 中分别验证：
 
 - 调整终端行列数，检查窄布局、中文对齐、设置列表滚动及图表缩放。
-- 验证默认 `Cmd+数字`（macOS）/`Alt+数字`、可配置的 `Alt`/`Ctrl+Alt`/功能键、首页数字分组键，确保输入框不会误触页面切换。
+- 验证默认 `F1`–`F10`、可配置的 `Alt`/`Ctrl+Alt`、首页数字分组键，确保输入框不会误触页面切换。
 - 验证主题、列显示/列宽、表头/边框/网格、普通设置即时保存，以及自选与分组显式保存。
 - 新隔离目录启动应默认关闭伪装、深色主题、实体蜡烛图、指定默认列与 MA5/10/20；按 `h` 切换伪装，按住空格显示行情，切换至设置和图表后不遮蔽；关闭、空白、top/ps、简洁模式均可选。
 - 验证鼠标点击选择/打开、分组/底部菜单/大盘标签与指数卡片、设置项与选项、图表周期与均线按钮，以及首页/大盘光标静止 3 秒后隐藏、操作后恢复。

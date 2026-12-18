@@ -517,10 +517,9 @@ fn choices(field: &str) -> Option<Vec<(String, String)>> {
             ("simple", "简洁模式"),
         ],
         "terminal_page_shortcut_modifier" => &[
-            ("command", "Command（macOS）"),
+            ("function_keys", "功能键"),
             ("alt", "Alt"),
             ("ctrl_alt", "Ctrl+Alt"),
-            ("function_keys", "功能键"),
         ],
         "terminal_theme" => &[
             ("auto", "自动"),
@@ -837,7 +836,6 @@ fn english_choice(field: &str, value: &str, fallback: &str) -> String {
         ("terminal_disguise_choice", "blank") => "Blank",
         ("terminal_disguise_choice", "processes") => "top/ps",
         ("terminal_disguise_choice", "simple") => "Simple mode",
-        ("terminal_page_shortcut_modifier", "command") => "Command (macOS)",
         ("terminal_page_shortcut_modifier", "alt") => "Alt",
         ("terminal_page_shortcut_modifier", "ctrl_alt") => "Ctrl+Alt",
         ("terminal_page_shortcut_modifier", "function_keys") => "Function keys",
