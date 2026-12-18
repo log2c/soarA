@@ -92,7 +92,7 @@ Linux amd64 包在 Linux 上构建：
 bash scripts/package-linux.sh x86_64
 ```
 
-脚本只生成本地产物，未运行发布或上传。Linux 包解压后为 `SoarA/soara`，ZIP 同时支持应用内自动更新。macOS `.app` 使用启动器在 Terminal.app 中运行 TUI，不打开原生桌面窗口；默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
+脚本只生成本地产物，未运行发布或上传。Linux 包解压后为 `SoarA/soara`，ZIP 同时支持应用内自动更新。macOS/Linux 可用 `scripts/install.sh` 安装并在终端直接运行 `soara`，安装脚本默认把 macOS 应用放到 `~/Applications/SoarA.app`、Linux 安装到 `~/.local/share/soarA/SoarA/`，并在 PATH 可写目录创建 `soara` 软链接。macOS `.app` 使用启动器在 Terminal.app 中运行 TUI，不打开原生桌面窗口；默认 ad-hoc 签名，不代表 Developer ID 签名或公证。Windows 需要按实际运行环境检查系统运行库。发布资产保留 macos/windows 关键字，同时标识 CPU，避免下载错误架构。
 
 ## 发布
 

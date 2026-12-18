@@ -60,6 +60,23 @@ soarA 是面向 macOS、Windows 和 Linux（amd64）的 Ratatui 终端看盘工�
 
 从 [GitHub Releases](https://github.com/log2c/soarA/releases) 下载对应平台的压缩包并解压。终端中运行 `soara`（Windows 为 `soara.exe`）；macOS 的 `SoarA.app` 会在 Terminal.app 中启动 TUI。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端。
 
+### macOS / Linux 安装 `soara` 命令
+
+安装脚本会下载对应发布包，安装应用并把 `soara` 命令加入终端 PATH：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/log2c/soarA/dev/scripts/install.sh | bash
+```
+
+也可以使用本地发布包或指定版本：
+
+```sh
+bash scripts/install.sh --from SoarA-linux-release-v0.0.2-beta-x86_64.zip
+bash scripts/install.sh --tag v0.0.2-beta
+```
+
+默认路径：macOS 应用位于 `~/Applications/SoarA.app`，Linux 位于 `~/.local/share/soarA/SoarA/`；命令安装到 PATH 中第一个可写目录（如 `/opt/homebrew/bin` 或 `~/.local/bin`）。安装完成后在终端直接输入 `soara` 即可运行。
+
 全平台默认使用 `F1`–`F10` 切换页面；部分终端或系统可能截获功能键（需要 `Fn` 键配合），可在“样式 → 页面快捷键修饰键”改用 `Alt+数字` 或 `Ctrl+Alt+数字`。Terminal.app 使用 `Alt+数字` 需开启“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”。
 
 ## 从源码构建
