@@ -21,7 +21,6 @@ pub(crate) fn sections_with_network_interfaces(
         ("network", "网络与代理"),
         ("tdx", "通达信节点"),
         ("style", "样式"),
-        ("chart", "分时与 K 线"),
         ("watch", "自选与分组行为"),
         ("sync", "GitHub Gist 同步"),
         ("update", "更新"),
@@ -469,6 +468,9 @@ fn is_hidden_field(field: &str) -> bool {
             | "floating_window_padding_px"
             | "tray_icon_path"
             | "terminal_column_order"
+            | "timeline_chart_enabled"
+            | "timeline_chart_hover_delay_ms"
+            | "market_breadth_enabled"
             | "group_all_position"
             | "all_group_show_ungrouped_only"
             | "window_rect"
@@ -1030,20 +1032,18 @@ mod tests {
         ] {
             assert!(style.fields.iter().any(|field| field.key == key), "{key}");
         }
-        let chart = sections
+        assert!(!sections.iter().any(|section| section.id == "chart"));
+        let all_fields: Vec<_> = sections
             .iter()
-            .find(|section| section.id == "chart")
-            .unwrap();
-        assert!(
-            chart
-                .fields
-                .iter()
-                .any(|field| { field.key == "chart.timeline_chart_hover_delay_ms" })
-        );
-        assert!(!chart.fields.iter().any(|field| {
-            field.key == "chart.timeline_chart_adjustment"
-                || field.key == "chart.timeline_chart_price_line_color"
-        }));
+            .flat_map(|section| &section.fields)
+            .collect();
+        for removed in [
+            "chart.timeline_chart_hover_delay_ms",
+            "chart.timeline_chart_enabled",
+            "chart.market_breadth_enabled",
+        ] {
+            assert!(!all_fields.iter().any(|field| field.key == removed));
+        }
     }
 
     #[test]

@@ -83,6 +83,7 @@ struct UiLocalState {
     disguise_override: Option<TerminalDisguiseMode>,
     disguise_remembered: Option<TerminalDisguiseMode>,
     cursor_hidden: bool,
+    cost_edit_code: Option<String>,
     click_targets: RefCell<Vec<(Rect, ClickAction)>>,
 }
 
@@ -673,12 +674,16 @@ fn handle_key_state(
         switch_page(bridge, *page, next, selected);
         *page = next;
         *editing = None;
+        local.cost_edit_code = None;
         *option_focus = option_focus_for(snapshot, next, *section, *selected);
         return false;
     }
     if let Some(buffer) = editing.as_mut() {
         match key {
-            KeyCode::Esc => *editing = None,
+            KeyCode::Esc => {
+                *editing = None;
+                local.cost_edit_code = None;
+            }
             KeyCode::Left => buffer.move_left(),
             KeyCode::Right => buffer.move_right(),
             KeyCode::Home => buffer.cursor = 0,
@@ -723,8 +728,29 @@ fn handle_key_state(
                     *editing = None;
                 }
                 Page::Watchlist => {
-                    let _ = bridge.send(UiCommand::Search(buffer.text.clone()));
-                    *editing = None;
+                    if let Some(code) = local.cost_edit_code.clone() {
+                        let text = buffer.text.trim();
+                        let cost = if text.is_empty() {
+                            None
+                        } else {
+                            match text.parse::<f64>() {
+                                Ok(value) if value.is_finite() && value > 0.0 => Some(value),
+                                _ => {
+                                    buffer.error = Some("成本必须为大于 0 的数字".into());
+                                    return false;
+                                }
+                            }
+                        };
+                        let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SetCost {
+                            code,
+                            cost,
+                        }));
+                        local.cost_edit_code = None;
+                        *editing = None;
+                    } else {
+                        let _ = bridge.send(UiCommand::Search(buffer.text.clone()));
+                        *editing = None;
+                    }
                 }
                 Page::Groups => {
                     let mut groups = snapshot.settings.groups.clone();
@@ -902,7 +928,12 @@ fn handle_key_state(
             false
         }
         KeyCode::Char('/') if *page == Page::Watchlist => {
+            local.cost_edit_code = None;
             *editing = Some(EditorBuffer::default());
+            false
+        }
+        KeyCode::Char('e') if *page == Page::Watchlist => {
+            start_watch_cost_edit(snapshot, *selected, editing, local);
             false
         }
         KeyCode::Char('a') if *page == Page::Watchlist => {
@@ -1132,6 +1163,12 @@ fn handle_key_state(
                 option_focus,
                 key == KeyCode::Up,
             );
+            false
+        }
+        KeyCode::Up | KeyCode::Down
+            if *page == Page::Groups && modifiers == KeyModifiers::SHIFT =>
+        {
+            move_watch_group(snapshot, bridge, selected, key == KeyCode::Up);
             false
         }
         KeyCode::Down | KeyCode::Char('j') => {
@@ -1525,10 +1562,13 @@ fn activate_selected(
             }
         }
         Page::Watchlist => {
-            if *selected < snapshot.settings.search_results.len()
-                && let Some(item) = snapshot.settings.search_results.get(*selected)
-            {
-                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
+            if *selected < snapshot.settings.search_results.len() {
+                if let Some(item) = snapshot.settings.search_results.get(*selected) {
+                    let _ =
+                        bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
+                }
+            } else {
+                start_watch_cost_edit(snapshot, *selected, editing, local);
             }
         }
         Page::Settings => {
@@ -1675,6 +1715,61 @@ fn toggle_multi_choice(field: &SettingField, focus: usize, bridge: &UiBridge) {
             value: Value::Array(values),
         });
     }
+}
+
+fn start_watch_cost_edit(
+    snapshot: &AppSnapshot,
+    selected: usize,
+    editing: &mut Option<EditorBuffer>,
+    local: &mut UiLocalState,
+) {
+    let search_len = snapshot.settings.search_results.len();
+    if selected < search_len {
+        return;
+    }
+    if let Some(item) = snapshot.settings.watchlist.get(selected - search_len) {
+        local.cost_edit_code = Some(item.code.clone());
+        *editing = Some(
+            item.cost
+                .map(|value| format!("{value}"))
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+}
+
+fn move_watch_group(snapshot: &AppSnapshot, bridge: &UiBridge, selected: &mut usize, up: bool) {
+    let groups = &snapshot.settings.groups;
+    let index = *selected;
+    let Some(group) = groups.get(index) else {
+        return;
+    };
+    if group.is_all || group.is_other {
+        return;
+    }
+    let target = if up {
+        match index.checked_sub(1) {
+            Some(target) => target,
+            None => return,
+        }
+    } else {
+        index + 1
+    };
+    let Some(neighbor) = groups.get(target) else {
+        return;
+    };
+    if neighbor.is_all || neighbor.is_other {
+        return;
+    }
+    let mut reordered = groups.clone();
+    reordered.swap(index, target);
+    let all_position = reordered.iter().position(|group| group.is_all).unwrap_or(0);
+    let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SaveGroups {
+        groups: reordered,
+        all_position,
+        ungrouped_only: true,
+    }));
+    *selected = target;
 }
 
 fn move_terminal_column_choice(
@@ -2226,9 +2321,17 @@ fn draw_watchlist(
             Constraint::Min(3),
         ])
         .split(area);
-    let query = editing
-        .map(|editor| format!("搜索: {}|  Enter 搜索  Esc 取消", editor.text))
-        .unwrap_or_else(|| "按 / 输入代码或名称，Enter 搜索".into());
+    let query = if let (Some(code), Some(editor)) = (local.cost_edit_code.as_deref(), editing) {
+        format!(
+            "编辑成本 {}: {}|  Enter 保存（留空清除）  Esc 取消",
+            short_code(code),
+            editor.text
+        )
+    } else if let Some(editor) = editing {
+        format!("搜索: {}|  Enter 搜索  Esc 取消", editor.text)
+    } else {
+        "按 / 输入代码或名称，Enter 搜索".into()
+    };
     frame.render_widget(
         Paragraph::new(query).block(Block::default().title("自选管理").borders(Borders::BOTTOM)),
         chunks[0],
@@ -2237,10 +2340,11 @@ fn draw_watchlist(
         .settings
         .search_error
         .as_deref()
+        .or_else(|| editing.and_then(|editor| editor.error.as_deref()))
         .or_else(|| {
             (!snapshot.settings.status.is_empty()).then_some(snapshot.settings.status.as_str())
         })
-        .unwrap_or("a/Enter 添加搜索结果  x 删除自选  s 保存");
+        .unwrap_or("a/Enter 添加搜索结果  e/Enter 编辑成本  x 删除自选  s 保存");
     frame.render_widget(Paragraph::new(status), chunks[1]);
     let panes = Layout::default()
         .direction(Direction::Horizontal)
@@ -2399,7 +2503,7 @@ fn draw_groups(
     .header(Row::new(vec!["分组", "成员代码"]))
     .block(
         Block::default()
-            .title("分组 · n 新建 · e 重命名 · x 删除 · s 保存 · Esc 返回")
+            .title("分组 · n 新建 · x 删除 · Shift+↑/↓ 排序 · s 保存 · Esc 返回")
             .borders(Borders::ALL),
     )
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
@@ -5071,5 +5175,238 @@ mod tests {
             setting_display_value(field, 0),
             "名称 价格 涨跌幅 涨跌额 涨速 成本收益"
         );
+    }
+
+    #[test]
+    fn watchlist_page_edits_and_clears_cost_and_rejects_invalid_cost() {
+        let snapshot = AppSnapshot {
+            settings: soara_application::ui::SettingsView {
+                watchlist: vec![soara_application::ui::WatchEntry {
+                    code: "tdx:main:1:600000".into(),
+                    name: "浦发银行".into(),
+                    cost: Some(12.5),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Watchlist;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let mut press = |key,
+                         snapshot: &AppSnapshot,
+                         bridge: &UiBridge,
+                         page: &mut Page,
+                         selected: &mut usize,
+                         editing: &mut Option<EditorBuffer>,
+                         local: &mut UiLocalState| {
+            handle_key_state(
+                key,
+                KeyModifiers::NONE,
+                snapshot,
+                bridge,
+                page,
+                selected,
+                &mut section,
+                editing,
+                &mut option_focus,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                local,
+            )
+        };
+        press(
+            KeyCode::Enter,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut editing,
+            &mut local,
+        );
+        assert_eq!(local.cost_edit_code.as_deref(), Some("tdx:main:1:600000"));
+        assert_eq!(editing.as_ref().map(|e| e.text.as_str()), Some("12.5"));
+        editing = Some("20.5".into());
+        press(
+            KeyCode::Enter,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut editing,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::SetCost { code, cost: Some(value) }))
+                if code == "tdx:main:1:600000" && (value - 20.5).abs() < 1e-9
+        ));
+        assert!(editing.is_none());
+        assert!(local.cost_edit_code.is_none());
+
+        press(
+            KeyCode::Char('e'),
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut editing,
+            &mut local,
+        );
+        editing = Some("bad".into());
+        press(
+            KeyCode::Enter,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut editing,
+            &mut local,
+        );
+        assert!(commands.try_recv().is_err());
+        assert!(editing.as_ref().and_then(|e| e.error.as_deref()).is_some());
+
+        editing = Some("  ".into());
+        press(
+            KeyCode::Enter,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut editing,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::SetCost { code, cost: None }))
+                if code == "tdx:main:1:600000"
+        ));
+    }
+
+    #[test]
+    fn groups_page_reorders_normal_groups_but_keeps_pseudo_groups_last() {
+        let snapshot = AppSnapshot {
+            settings: soara_application::ui::SettingsView {
+                groups: vec![
+                    soara_application::ui::GroupView {
+                        name: "A".into(),
+                        codes: vec!["tdx:main:1:600519".into()],
+                        is_all: false,
+                        is_other: false,
+                    },
+                    soara_application::ui::GroupView {
+                        name: "B".into(),
+                        codes: vec![],
+                        is_all: false,
+                        is_other: false,
+                    },
+                    soara_application::ui::GroupView {
+                        name: "其它".into(),
+                        codes: vec![],
+                        is_all: false,
+                        is_other: true,
+                    },
+                    soara_application::ui::GroupView {
+                        name: "所有".into(),
+                        codes: vec![],
+                        is_all: true,
+                        is_other: false,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Groups;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        handle_key_state(
+            KeyCode::Down,
+            KeyModifiers::SHIFT,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(selected, 1);
+        match commands.try_recv() {
+            Ok(UiCommand::MutateWatchlist(WatchMutation::SaveGroups {
+                groups,
+                all_position,
+                ..
+            })) => {
+                assert_eq!(
+                    groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+                    ["B", "A", "其它", "所有"]
+                );
+                assert_eq!(all_position, 3);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let mut reordered = snapshot.clone();
+        reordered.settings.groups.swap(0, 1);
+        selected = 1;
+        handle_key_state(
+            KeyCode::Up,
+            KeyModifiers::SHIFT,
+            &reordered,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(selected, 0);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::SaveGroups { groups, .. }))
+                if groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>()
+                    == ["A", "B", "其它", "所有"]
+        ));
+        selected = 1;
+        handle_key_state(
+            KeyCode::Down,
+            KeyModifiers::SHIFT,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(selected, 1);
+        assert!(commands.try_recv().is_err());
     }
 }

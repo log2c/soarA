@@ -55,6 +55,10 @@ soarA 是面向 macOS、Windows 和 Linux（amd64）的 Ratatui 终端看盘工�
 - 首页普通数字键切换分组，底部分组行右侧显示当前时间；首页按 `q` 不退出以避免误触，`Ctrl+Q`/`Ctrl+C` 退出。
 - 首页按 `h` 开关“摸鱼伪装 / 简洁模式”；伪装只作用于首页，按住空格临时显示真实行情。聚焦光标静止约 3 秒后自动隐藏，键盘或鼠标操作后恢复。
 - 支持鼠标点击：行情行（先选中再点打开分时）、分组、底部页面菜单、图表周期/均线/缩放按钮、大盘标签/列表/指数卡片、设置项与各类列表；滚轮可上下移动焦点。
+- 设置“样式 → 终端显示列与顺序”为单个按当前顺序排列的列表：`Space`/`Enter` 显示或隐藏列，`Shift+↑/↓` 调整顺序。
+- 设置“自选与分组行为”提供“显示‘其它’分组”和“显示‘所有’分组”开关（默认均开启）：前者仅显示未归类到任何分组的对象，后者显示全部对象；开启后均排在普通分组之后。
+- 自选页面按 `/` 搜索代码或名称，Enter/`a` 添加搜索结果；选中已添加股票后按 Enter/`e` 编辑成本（留空清除），`x` 删除自选并同时从所有分组移除。
+- 分组页面按 `n` 新建、`x` 删除、`Shift+↑/↓` 调整普通分组顺序、`s` 保存；“其它”“所有”固定排在末尾不可编辑。
 
 ## 下载与运行
 
@@ -103,7 +107,7 @@ bash scripts/package-linux.sh x86_64
 ## 数据与日志
 
 - 用户配置：平台配置目录中的 `config.toml`，包含网络、TDX、界面、提醒、更新及 Gist 设置。
-- 自选：`~/.soarA/watchlist.yaml`，包含自选、分组、成本与“所有”组位置。
+- 自选：`~/.soarA/watchlist.yaml`，包含自选、分组与成本。
 - 日志：Windows `%LOCALAPPDATA%/soarA/logs`，macOS `~/Library/Logs/soarA`，Linux `~/.local/share/soarA/logs`。
 - 隔离运行：`--data-dir <目录>` 下的 `config/config.toml`、`data/watchlist.yaml` 与 `logs/`。
 - Gist 同步只传输 `watchlist.yaml`；旧 `data.yaml` 通过 `--import-legacy` 显式导入，见 [旧数据导入](docs/migration.md)。

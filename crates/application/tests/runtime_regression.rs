@@ -5422,6 +5422,52 @@ async fn other_and_all_group_toggles_control_pseudo_groups_order_and_rows() {
 }
 
 #[tokio::test]
+async fn removing_watchlist_item_also_removes_it_from_groups_on_disk() {
+    let mock = Mock::new();
+    {
+        let mut disk = mock.0.disk.lock().unwrap();
+        disk.watchlist = Watchlist::new(
+            vec![
+                WatchItem::new(SecurityId::parse("600519").unwrap(), "Moutai"),
+                WatchItem::new(SecurityId::parse("000001").unwrap(), "Bank"),
+            ],
+            vec![soara_domain::StockGroup {
+                name: "A".into(),
+                stock_codes: vec![
+                    SecurityId::parse("600519").unwrap(),
+                    SecurityId::parse("000001").unwrap(),
+                ],
+            }],
+        );
+    }
+    let (bridge, task) = ready(&mock, false).await;
+    mutate(&bridge, WatchMutation::Remove(entry("600519").code)).await;
+    let snapshot = wait_for(&bridge, |snapshot| {
+        mock.count(|call| matches!(call, Call::SaveWatch(_))) == 1
+            && !snapshot
+                .settings
+                .watchlist
+                .iter()
+                .any(|item| item.code == entry("600519").code)
+    })
+    .await;
+    assert_eq!(members(&snapshot, "A"), vec![entry("000001").code]);
+    let saved = mock
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::SaveWatch(watchlist) => Some(watchlist),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        saved.groups[0].stock_codes,
+        vec![SecurityId::parse("000001").unwrap()]
+    );
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
 async fn manual_update_check_reports_latest_version_as_notice() {
     let mock = Mock::new();
     let (bridge, task) = ready(&mock, true).await;
