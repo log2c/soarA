@@ -531,7 +531,8 @@ impl Runtime {
     }
     fn rebuild_presentation(&mut self) {
         self.state.language = presentation::resolved_language(&self.config.appearance.language);
-        self.state.groups = presentation::groups(&self.watchlist);
+        self.sync_active_group();
+        self.state.groups = presentation::groups(&self.config, &self.watchlist);
         presentation::localize_groups(&mut self.state.groups, &self.state.language);
         self.state.rows = presentation::rows(
             &self.config,
@@ -617,7 +618,7 @@ impl Runtime {
             .into_iter()
             .map(presentation::watch_entry)
             .collect();
-        self.state.settings.groups = presentation::groups(&self.draft_watchlist);
+        self.state.settings.groups = presentation::groups(&self.draft, &self.draft_watchlist);
         presentation::localize_groups(&mut self.state.settings.groups, &self.state.language);
         self.state.settings.indexes = self
             .draft_indexes
@@ -955,11 +956,22 @@ impl Runtime {
                 self.state.visibility.floating = true;
             }
             UiCommand::SelectGroup(name) => {
-                if name == "所有"
-                    || name == "All"
-                    || self.watchlist.groups.iter().any(|group| group.name == name)
-                {
-                    self.state.active_group = if name == "All" { "所有".into() } else { name };
+                let canonical = match name.as_str() {
+                    "All" => "所有".to_owned(),
+                    "Other" => "其它".to_owned(),
+                    _ => name,
+                };
+                let available = match canonical.as_str() {
+                    "所有" => self.config.watch.show_all_group,
+                    "其它" => self.config.watch.show_other_group,
+                    other => self
+                        .watchlist
+                        .groups
+                        .iter()
+                        .any(|group| group.name == other),
+                };
+                if available {
+                    self.state.active_group = canonical;
                 }
             }
             UiCommand::OpenChart {
@@ -1710,6 +1722,20 @@ impl Runtime {
             .cloned()
             .collect()
     }
+    fn sync_active_group(&mut self) {
+        let available = match self.state.active_group.as_str() {
+            "所有" | "All" => self.config.watch.show_all_group,
+            "其它" | "Other" => self.config.watch.show_other_group,
+            name => self.watchlist.groups.iter().any(|group| group.name == name),
+        };
+        if !available {
+            self.state.active_group = if self.config.watch.show_all_group {
+                "所有".into()
+            } else {
+                presentation::default_active_group(&self.config, &self.watchlist)
+            };
+        }
+    }
     fn refresh_quote_items(&mut self) {
         let items = self.merged_items();
         self.alerts.sync_rules(&self.config.alert_rules);
@@ -1735,15 +1761,7 @@ impl Runtime {
                 .ok()
                 .and_then(|security| self.watchlist.get(&security).and_then(|item| item.cost));
         }
-        if self.state.active_group != "所有"
-            && !self
-                .watchlist
-                .groups
-                .iter()
-                .any(|group| group.name == self.state.active_group)
-        {
-            self.state.active_group = "所有".into();
-        }
+        self.sync_active_group();
     }
     fn fetch_quotes(&mut self, force: bool) {
         if !self.loaded
@@ -2289,8 +2307,11 @@ impl Runtime {
                 let mut candidate = self.draft_watchlist.clone();
                 candidate.groups = groups
                     .into_iter()
-                    .filter(|group| !group.is_all)
+                    .filter(|group| !group.is_all && !group.is_other)
                     .map(|group| {
+                        if presentation::is_reserved_group_name(&group.name) {
+                            return Err(format!("不能使用保留分组名：{}", group.name));
+                        }
                         Ok(StockGroup {
                             name: group.name,
                             stock_codes: group
@@ -2811,10 +2832,8 @@ impl Runtime {
                     self.indexes = loaded.indexes;
                     if first {
                         self.reset_draft();
-                        self.state.active_group = presentation::groups(&self.watchlist)
-                            .first()
-                            .map(|group| group.name.clone())
-                            .unwrap_or_else(|| "所有".into());
+                        self.state.active_group =
+                            presentation::default_active_group(&self.config, &self.watchlist);
                         self.state.visibility.floating = startup_floating_visibility(
                             self.options.show_settings,
                             self.config.appearance.startup_show_floating_window,
@@ -3682,6 +3701,13 @@ fn merge_watchlist_edits(base: &Watchlist, edited: &Watchlist, current: &Watchli
     result.normalize();
     result
 }
+fn reserved_group_edit_error(name: &str) -> Option<&'static str> {
+    match name {
+        "所有" | "All" => Some("不能编辑所有分组"),
+        "其它" | "Other" => Some("不能编辑其它分组"),
+        _ => None,
+    }
+}
 fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> Result<(), String> {
     match mutation {
         WatchMutation::Add(entry) => {
@@ -3733,8 +3759,8 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
             code,
             checked,
         } => {
-            if matches!(group.as_str(), "所有" | "All") {
-                return Err("不能编辑所有分组".into());
+            if let Some(error) = reserved_group_edit_error(group) {
+                return Err(error.into());
             }
             let security = SecurityId::parse(code).map_err(|error| error.to_string())?;
             if *checked && watchlist.get(&security).is_none() {
@@ -3758,8 +3784,8 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
             codes,
             checked,
         } => {
-            if matches!(group.as_str(), "所有" | "All") {
-                return Err("不能编辑所有分组".into());
+            if let Some(error) = reserved_group_edit_error(group) {
+                return Err(error.into());
             }
             let securities = codes
                 .iter()
@@ -3788,8 +3814,8 @@ fn apply_watch_mutation(watchlist: &mut Watchlist, mutation: &WatchMutation) -> 
             }
         }
         WatchMutation::MoveGroupMember { group, code, delta } => {
-            if matches!(group.as_str(), "所有" | "All") {
-                return Err("不能编辑所有分组".into());
+            if let Some(error) = reserved_group_edit_error(group) {
+                return Err(error.into());
             }
             let security = SecurityId::parse(code).map_err(|error| error.to_string())?;
             let target = watchlist

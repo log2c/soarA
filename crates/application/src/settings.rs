@@ -469,6 +469,8 @@ fn is_hidden_field(field: &str) -> bool {
             | "floating_window_padding_px"
             | "tray_icon_path"
             | "terminal_column_order"
+            | "group_all_position"
+            | "all_group_show_ungrouped_only"
             | "window_rect"
             | "market_breadth_window_rect"
             | "chart_window_rect"
@@ -614,6 +616,10 @@ fn help(field: &str) -> &'static str {
         "terminal_disguise_choice" => {
             "首页伪装样式。关闭显示正常行情；按 h 开关伪装，按住空格临时显示真实页面，松开恢复伪装。"
         }
+        "show_other_group" => {
+            "勾选后在首页分组末尾增加“其它”分组，仅显示未被归类到任何分组的对象。"
+        }
+        "show_all_group" => "勾选后在首页分组末尾增加“所有”分组，显示全部对象。",
         "terminal_page_shortcut_modifier" => "设置页面切换快捷键使用的修饰键。",
         "terminal_theme" => "终端界面主题；自定义使用终端当前颜色设置。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
@@ -698,6 +704,8 @@ fn label(field: &str) -> &str {
         "terminal_bold" => "粗体文字",
         "terminal_color_enabled" => "启用终端颜色",
         "terminal_disguise_choice" => "摸鱼伪装 / 简洁模式",
+        "show_other_group" => "显示“其它”分组",
+        "show_all_group" => "显示“所有”分组",
         "terminal_page_shortcut_modifier" => "页面快捷键修饰键",
         "terminal_theme" => "终端主题",
         "market_breadth_hotkey" => "大盘全局快捷键",
@@ -784,6 +792,8 @@ fn english_label(field: &str) -> String {
         "terminal_bold" => "Bold text".into(),
         "terminal_color_enabled" => "Enable terminal colors".into(),
         "terminal_disguise_choice" => "Disguise / simple mode".into(),
+        "show_other_group" => "Show \"Other\" group".into(),
+        "show_all_group" => "Show \"All\" group".into(),
         "terminal_page_shortcut_modifier" => "Page shortcut modifier".into(),
         "terminal_theme" => "Terminal theme".into(),
         "timeline_chart_adjustment" => "K-line adjustment".into(),
@@ -813,6 +823,10 @@ fn english_help(field: &str) -> &'static str {
         "terminal_visible_columns" => {
             "Space/Enter toggles visibility; Shift+Up/Down reorders columns."
         }
+        "show_other_group" => {
+            "Append an \"Other\" group showing only items not assigned to any group."
+        }
+        "show_all_group" => "Append an \"All\" group showing every item.",
         "terminal_page_shortcut_modifier" => "Choose the modifier for page switching shortcuts.",
         "terminal_theme" => "Terminal theme; Custom uses the configured terminal colors.",
         "network_interface" => {
@@ -921,6 +935,30 @@ mod tests {
                 .iter()
                 .any(|field| field.key == "appearance.terminal_tone_columns")
         );
+    }
+
+    #[test]
+    fn watch_group_toggles_replace_legacy_all_position_and_ungrouped_settings() {
+        let mut config = Config::default();
+        config.appearance.language = "zh_CN".into();
+        let fields: Vec<_> = sections(&config)
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .collect();
+        for key in ["watch.show_other_group", "watch.show_all_group"] {
+            let field = fields.iter().find(|field| field.key == key).unwrap();
+            assert!(matches!(field.kind, FieldKind::Bool));
+            assert_eq!(field.value, json!(true));
+        }
+        assert!(
+            !fields
+                .iter()
+                .any(|field| field.key == "watch.group_all_position"
+                    || field.key == "watch.all_group_show_ungrouped_only")
+        );
+        set_value(&mut config, "watch.show_other_group", json!(false)).unwrap();
+        assert!(!config.watch.show_other_group);
+        assert!(config.watch.show_all_group);
     }
 
     #[test]

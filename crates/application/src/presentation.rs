@@ -132,10 +132,11 @@ pub(crate) fn watch_entry(item: &WatchItem) -> WatchEntry {
     }
 }
 
-pub(crate) fn groups(watchlist: &Watchlist) -> Vec<GroupView> {
+pub(crate) fn groups(config: &Config, watchlist: &Watchlist) -> Vec<GroupView> {
     let mut groups: Vec<_> = watchlist
         .groups
         .iter()
+        .filter(|group| !is_reserved_group_name(&group.name))
         .map(|group| GroupView {
             name: group.name.clone(),
             codes: group
@@ -144,17 +145,37 @@ pub(crate) fn groups(watchlist: &Watchlist) -> Vec<GroupView> {
                 .map(SecurityId::canonical)
                 .collect(),
             is_all: false,
+            is_other: false,
         })
         .collect();
-    groups.insert(
-        watchlist.group_all_position.min(groups.len()),
-        GroupView {
+    if config.watch.show_other_group {
+        groups.push(GroupView {
+            name: "其它".into(),
+            codes: Vec::new(),
+            is_all: false,
+            is_other: true,
+        });
+    }
+    if config.watch.show_all_group {
+        groups.push(GroupView {
             name: "所有".into(),
             codes: Vec::new(),
             is_all: true,
-        },
-    );
+            is_other: false,
+        });
+    }
     groups
+}
+
+pub(crate) fn is_reserved_group_name(name: &str) -> bool {
+    matches!(name, "所有" | "All" | "其它" | "Other")
+}
+
+pub(crate) fn default_active_group(config: &Config, watchlist: &Watchlist) -> String {
+    groups(config, watchlist)
+        .first()
+        .map(|group| group.name.clone())
+        .unwrap_or_else(|| "所有".into())
 }
 
 pub(crate) fn rows(
@@ -174,12 +195,12 @@ pub(crate) fn rows(
         quote.cost = index.cost;
         rows.push(quote_row(&quote, true, false));
     }
-    let selected = if active_group == "所有" || active_group == "All" {
-        None
-    } else {
-        Some(active_group)
+    let (selected, ungrouped_only) = match active_group {
+        "所有" | "All" => (None, false),
+        "其它" | "Other" => (None, true),
+        name => (Some(name), false),
     };
-    for item in watchlist.items_for_group(selected, config.watch.all_group_show_ungrouped_only) {
+    for item in watchlist.items_for_group(selected, ungrouped_only) {
         if !item.security.is_supported()
             || indexes.iter().any(|index| index.security == item.security)
         {
@@ -390,6 +411,8 @@ pub(crate) fn localize_groups(groups: &mut [GroupView], language: &str) {
         for group in groups {
             if group.is_all {
                 group.name = "All".into();
+            } else if group.is_other {
+                group.name = "Other".into();
             }
         }
     }

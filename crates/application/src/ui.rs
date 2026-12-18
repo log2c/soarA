@@ -39,6 +39,8 @@ pub struct GroupView {
     pub name: String,
     pub codes: Vec<String>,
     pub is_all: bool,
+    #[serde(default)]
+    pub is_other: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

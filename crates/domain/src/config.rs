@@ -677,8 +677,14 @@ impl InteractionConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WatchConfig {
+    /// 历史兼容字段：不再由界面设置，展示顺序固定为普通分组之后。
     pub group_all_position: i32,
+    /// 历史兼容字段：旧“所有”分组仅显示未分组股票的行为已拆分为“其它”/“所有”两个开关。
     pub all_group_show_ungrouped_only: bool,
+    /// 是否在普通分组末尾显示“其它”分组（仅未分组对象）。
+    pub show_other_group: bool,
+    /// 是否在普通分组末尾显示“所有”分组（全部对象）。
+    pub show_all_group: bool,
     pub hot_rank_enabled: bool,
     pub hot_rank_flip_secs: f64,
     pub hot_sector_visible: bool,
@@ -695,6 +701,8 @@ impl Default for WatchConfig {
         Self {
             group_all_position: 0,
             all_group_show_ungrouped_only: true,
+            show_other_group: true,
+            show_all_group: true,
             hot_rank_enabled: false,
             hot_rank_flip_secs: 2.6,
             hot_sector_visible: true,

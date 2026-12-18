@@ -936,7 +936,7 @@ fn handle_key_state(
             let mut groups = snapshot.settings.groups.clone();
             let group_name = groups
                 .get(*selected)
-                .filter(|group| !group.is_all)
+                .filter(|group| !group.is_all && !group.is_other)
                 .map(|group| group.name.clone());
             if let Some(group_name) = group_name {
                 groups.retain(|candidate| candidate.name != group_name);
@@ -1037,7 +1037,10 @@ fn handle_key_state(
         KeyCode::Char('s') if *page == Page::Groups => {
             let groups = snapshot.settings.groups.clone();
             let all_position = groups.iter().position(|group| group.is_all).unwrap_or(0);
-            let persisted: Vec<_> = groups.into_iter().filter(|group| !group.is_all).collect();
+            let persisted: Vec<_> = groups
+                .into_iter()
+                .filter(|group| !group.is_all && !group.is_other)
+                .collect();
             let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::SaveGroups {
                 groups: persisted,
                 all_position,
@@ -2848,6 +2851,8 @@ fn draw_quotes(
             };
             let active = if group.is_all {
                 matches!(snapshot.active_group.as_str(), "所有" | "All")
+            } else if group.is_other {
+                matches!(snapshot.active_group.as_str(), "其它" | "Other")
             } else {
                 group.name == snapshot.active_group
             };
@@ -4711,6 +4716,7 @@ mod tests {
             name: "科技".into(),
             codes: vec!["tdx:main:1:600000".into()],
             is_all: false,
+            is_other: false,
         }];
         for page in [
             Page::Chart,

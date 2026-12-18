@@ -905,6 +905,7 @@ fn group(name: &str, codes: &[&str]) -> GroupView {
         name: name.into(),
         codes: codes.iter().map(|code| entry(code).code).collect(),
         is_all: false,
+        is_other: false,
     }
 }
 fn members(snapshot: &AppSnapshot, name: &str) -> Vec<String> {
@@ -1207,11 +1208,6 @@ async fn ordinary_autosave_coalesces_indexes_and_never_saves_manual_watch_or_gro
         assert!(snapshot.settings.dirty);
         assert_eq!(snapshot.settings.watchlist.len(), 2);
         assert_eq!(members(&snapshot, "draft"), vec![entry("300750").code]);
-        assert_eq!(
-            setting(&snapshot, "watch.all_group_show_ungrouped_only"),
-            json!(draft_ungrouped_only)
-        );
-        assert_eq!(setting(&snapshot, "watch.group_all_position"), json!(1));
         assert_eq!(mock.count(|call| matches!(call, Call::SaveWatch(_))), 0);
         {
             let disk = mock.0.disk.lock().unwrap();
@@ -1534,9 +1530,12 @@ async fn regional_watch_notice_waits_for_ini_success_and_ini_failure_can_be_retr
     })
     .await;
     assert!(snapshot.settings.dirty);
-    assert_eq!(
-        setting(&snapshot, "watch.all_group_show_ungrouped_only"),
-        json!(draft_ungrouped_only)
+    assert!(
+        snapshot
+            .settings
+            .groups
+            .iter()
+            .any(|group| group.name == "group")
     );
     assert_eq!(mock.config().watch, committed_watch);
     let failed_sequence = notice_sequence(&bridge);
@@ -1635,21 +1634,13 @@ async fn group_flag_only_save_preserves_reversion_queued_while_first_write_is_in
     )
     .await;
     bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
-    wait_for(&bridge, |snapshot| {
-        setting(snapshot, "watch.all_group_show_ungrouped_only") == json!(committed)
-    })
-    .await;
+    wait_for(&bridge, |snapshot| !snapshot.settings.dirty).await;
     assert_eq!(saves(&mock), 1);
     first.send(Ok(())).unwrap();
-    wait_for(&bridge, |snapshot| {
-        saves(&mock) == 2
-            && setting(snapshot, "watch.all_group_show_ungrouped_only") == json!(committed)
+    wait_for(&bridge, |_| {
+        saves(&mock) == 2 && mock.config().watch.all_group_show_ungrouped_only == !committed
     })
     .await;
-    assert_eq!(
-        mock.config().watch.all_group_show_ungrouped_only,
-        !committed
-    );
     second.send(Ok(())).unwrap();
     wait_for(&bridge, |snapshot| {
         !snapshot.settings.dirty && mock.config().watch.all_group_show_ungrouped_only == committed
@@ -1894,11 +1885,13 @@ async fn bulk_group_members_are_atomic_ordered_and_remain_manual() {
                     name: "A".into(),
                     codes: codes[..1].to_vec(),
                     is_all: false,
+                    is_other: false,
                 },
                 GroupView {
                     name: "B".into(),
                     codes: codes[..1].to_vec(),
                     is_all: false,
+                    is_other: false,
                 },
             ],
             all_position: 0,
@@ -5078,13 +5071,41 @@ async fn new4_select(bridge: &UiBridge, name: &str) {
 async fn new4_cold_start_selects_first_presented_group_online_and_offline() {
     let mut cases = tokio::task::JoinSet::new();
     for offline in [false, true] {
-        // all_position 0 => 所有；1/2 => A；首空 A 仍应选中；无组 => 所有。
+        // 普通分组在前，“其它”“所有”固定在末尾；首组选中第一个普通分组，无普通分组时选中“其它”。
         for (names, position, empty_a, expected, expected_rows, order) in [
-            (vec!["A", "B"], 0, false, "所有", 2, vec!["所有", "A", "B"]),
-            (vec!["A", "B"], 1, false, "A", 1, vec!["A", "所有", "B"]),
-            (vec!["A", "B"], 2, false, "A", 1, vec!["A", "B", "所有"]),
-            (vec!["A", "B"], 1, true, "A", 0, vec!["A", "所有", "B"]),
-            (vec![], 99, false, "所有", 2, vec!["所有"]),
+            (
+                vec!["A", "B"],
+                0,
+                false,
+                "A",
+                1,
+                vec!["A", "B", "其它", "所有"],
+            ),
+            (
+                vec!["A", "B"],
+                1,
+                false,
+                "A",
+                1,
+                vec!["A", "B", "其它", "所有"],
+            ),
+            (
+                vec!["A", "B"],
+                2,
+                false,
+                "A",
+                1,
+                vec!["A", "B", "其它", "所有"],
+            ),
+            (
+                vec!["A", "B"],
+                1,
+                true,
+                "A",
+                0,
+                vec!["A", "B", "其它", "所有"],
+            ),
+            (vec![], 99, false, "其它", 2, vec!["其它", "所有"]),
         ] {
             cases.spawn(async move {
                 let mock = new4_mock(&names, position, empty_a);
@@ -5153,7 +5174,7 @@ async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_b
             .await;
             bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
             let snapshot = wait_for(&bridge, |snapshot| {
-                new4_order(snapshot, &["B", "A", "所有"])
+                new4_order(snapshot, &["B", "A", "其它", "所有"])
                     && !snapshot.settings.dirty
                     && notice_sequence(&bridge) > notice
             })
@@ -5199,7 +5220,7 @@ async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_b
             mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["A", "B"], 0, false);
             bridge.send_async(UiCommand::Reload).await.unwrap();
             let snapshot = wait_for(&bridge, |snapshot| {
-                new4_order(snapshot, &["所有", "A", "B"])
+                new4_order(snapshot, &["A", "B", "其它", "所有"])
                     && matches!(snapshot.startup, StartupState::Ready)
             })
             .await;
@@ -5221,7 +5242,7 @@ async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_b
             .await;
             bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
             let snapshot = wait_for(&bridge, |snapshot| {
-                new4_order(snapshot, &["C", "所有"])
+                new4_order(snapshot, &["C", "其它", "所有"])
                     && !snapshot.settings.dirty
                     && notice_sequence(&bridge) > notice
             })
@@ -5235,7 +5256,7 @@ async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_b
             mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["A", "B"], 1, false);
             bridge.send_async(UiCommand::Reload).await.unwrap();
             wait_for(&bridge, |snapshot| {
-                new4_order(snapshot, &["A", "所有", "B"])
+                new4_order(snapshot, &["A", "B", "其它", "所有"])
                     && matches!(snapshot.startup, StartupState::Ready)
             })
             .await;
@@ -5243,7 +5264,7 @@ async fn new4_save_refresh_reload_keep_current_group_and_deleted_current_falls_b
             mock.0.disk.lock().unwrap().watchlist = new4_watchlist(&["C"], 1, false);
             bridge.send_async(UiCommand::Reload).await.unwrap();
             let snapshot = wait_for(&bridge, |snapshot| {
-                new4_order(snapshot, &["C", "所有"])
+                new4_order(snapshot, &["C", "其它", "所有"])
                     && matches!(snapshot.startup, StartupState::Ready)
             })
             .await;
@@ -5293,9 +5314,9 @@ async fn new4_remote_reorder_keeps_current_and_remote_deletion_falls_back_to_all
                     .await
                     .unwrap();
                 let expected_order: &[&str] = if deleted {
-                    &["C", "所有"]
+                    &["C", "其它", "所有"]
                 } else {
-                    &["B", "所有", "A"]
+                    &["B", "A", "其它", "所有"]
                 };
                 let snapshot = wait_for(&bridge, |snapshot| {
                     new4_order(snapshot, expected_order)
@@ -5315,6 +5336,89 @@ async fn new4_remote_reorder_keeps_current_and_remote_deletion_falls_back_to_all
     while let Some(case) = cases.join_next().await {
         case.unwrap();
     }
+}
+
+#[tokio::test]
+async fn other_and_all_group_toggles_control_pseudo_groups_order_and_rows() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, true).await;
+    mutate(
+        &bridge,
+        WatchMutation::Replace(vec![entry("600519"), entry("000001")]),
+    )
+    .await;
+    mutate(
+        &bridge,
+        WatchMutation::SaveGroups {
+            groups: vec![group("A", &["600519"])],
+            all_position: 0,
+            ungrouped_only: true,
+        },
+    )
+    .await;
+    bridge.send_async(UiCommand::SaveWatchlist).await.unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A", "其它", "所有"]) && !snapshot.settings.dirty
+    })
+    .await;
+    // 当前选中的“其它”分组保持不变，仅显示未归类的 000001。
+    assert_eq!(snapshot.active_group, "其它");
+    assert_eq!(snapshot.rows.len(), 1);
+    assert_eq!(snapshot.rows[0].code, entry("000001").code);
+
+    bridge
+        .send_async(UiCommand::SelectGroup("所有".into()))
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.active_group == "所有").await;
+    assert_eq!(snapshot.rows.len(), 2);
+
+    set(&bridge, "watch.show_other_group", json!(false)).await;
+    wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A", "所有"])
+            && !snapshot.settings.dirty
+            && !mock.config().watch.show_other_group
+    })
+    .await;
+    assert_eq!(bridge.snapshot().active_group, "所有");
+
+    set(&bridge, "watch.show_all_group", json!(false)).await;
+    wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A"])
+            && !snapshot.settings.dirty
+            && snapshot.active_group == "A"
+            && !mock.config().watch.show_all_group
+    })
+    .await;
+
+    set(&bridge, "watch.show_other_group", json!(true)).await;
+    wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A", "其它"])
+            && !snapshot.settings.dirty
+            && mock.config().watch.show_other_group
+    })
+    .await;
+    set(&bridge, "watch.show_all_group", json!(true)).await;
+    wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A", "其它", "所有"])
+            && !snapshot.settings.dirty
+            && mock.config().watch.show_all_group
+    })
+    .await;
+    bridge
+        .send_async(UiCommand::SelectGroup("所有".into()))
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| snapshot.active_group == "所有").await;
+    set(&bridge, "watch.show_all_group", json!(false)).await;
+    wait_for(&bridge, |snapshot| {
+        new4_order(snapshot, &["A", "其它"])
+            && !snapshot.settings.dirty
+            && snapshot.active_group == "A"
+            && !mock.config().watch.show_all_group
+    })
+    .await;
+    stop(bridge, task).await;
 }
 
 #[tokio::test]

@@ -141,6 +141,9 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert!(cfg.tdx.main_server_pool.is_empty() && cfg.tdx.ex_server_pool.is_empty());
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert!(cfg.interaction.global_right_click_close);
+    assert!(cfg.watch.show_other_group && cfg.watch.show_all_group);
+    let legacy_watch: Config = serde_json::from_value(serde_json::json!({"watch": {}})).unwrap();
+    assert!(legacy_watch.watch.show_other_group && legacy_watch.watch.show_all_group);
     assert_eq!(QuoteColumn::BreakevenGain.id(), 8);
     assert_eq!(QuoteColumn::RiseSpeed.id(), 9);
     assert_eq!(
