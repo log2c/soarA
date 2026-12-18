@@ -1608,7 +1608,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "soara"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1629,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "soara-application"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1644,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "soara-domain"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "chrono",
  "serde",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "soara-infrastructure"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "chrono",
  "futures",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "soara-platform"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "if-addrs",
  "libc",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "soara-tdx"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "soara-ui-ratatui"
-version = "0.0.2-beta"
+version = "0.0.2-beta.2"
 dependencies = [
  "chrono",
  "crossterm",

@@ -1,5 +1,12 @@
 # soarA 更新日志
 
+## 0.0.2-beta.2
+
+### 修复与改进
+- 页面快捷键默认改为全平台 `F1`–`F10`，不再使用 `Command+数字`；仍可在样式中改用 `Alt+数字` 或 `Ctrl+Alt+数字`。
+- 新增 Linux amd64（x86_64）发布包构建、自动更新与发布流程支持，发布时同时产出 macOS arm64、Windows x86_64 和 Linux x86_64 三个 ZIP。
+- 新增 macOS / Linux 安装脚本 `scripts/install.sh`，安装后可在终端直接输入 `soara` 运行。
+
 ## 0.0.2-beta
 
 ### 新增与改进
