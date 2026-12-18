@@ -2,7 +2,7 @@
 
 use crate::ui::{FieldKind, SettingField, SettingsSection};
 use serde_json::{Value, json};
-use soara_domain::{Config, QuoteColumn};
+use soara_domain::{Config, QuoteColumn, normalized_column_order};
 
 #[cfg(test)]
 pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
@@ -79,8 +79,27 @@ pub(crate) fn sections_with_network_interfaces(
                                 FieldKind::Secret
                             } else if let Some(options) = choices {
                                 FieldKind::Choice { options }
-                            } else if leaf == "terminal_visible_columns"
-                                || leaf == "terminal_tone_columns"
+                            } else if leaf == "terminal_visible_columns" {
+                                let order = normalized_column_order(
+                                    &config.appearance.terminal_column_order,
+                                );
+                                FieldKind::MultiChoice {
+                                    options: order
+                                        .into_iter()
+                                        .filter_map(QuoteColumn::from_id)
+                                        .enumerate()
+                                        .map(|(index, column)| {
+                                            let value = column.id().to_string();
+                                            let label = format!(
+                                                "{}. {}",
+                                                index + 1,
+                                                column_label(column, english)
+                                            );
+                                            (value, label)
+                                        })
+                                        .collect(),
+                                }
+                            } else if leaf == "terminal_tone_columns"
                                 || leaf == "terminal_column_order"
                             {
                                 FieldKind::MultiChoice {
@@ -392,7 +411,6 @@ fn is_terminal_field(field: &str) -> bool {
             | "down_color"
             | "flat_color"
             | "terminal_visible_columns"
-            | "terminal_column_order"
             | "terminal_column_widths"
             | "terminal_tone_columns"
             | "terminal_show_header"
@@ -450,6 +468,7 @@ fn is_hidden_field(field: &str) -> bool {
             | "column_widths"
             | "floating_window_padding_px"
             | "tray_icon_path"
+            | "terminal_column_order"
             | "window_rect"
             | "market_breadth_window_rect"
             | "chart_window_rect"
@@ -586,7 +605,9 @@ fn help(field: &str) -> &'static str {
         }
         "auto_check_updates" => "启动后自动检查更新；发现新版本会下载、安装并重启应用。",
         "visible_columns" => "JSON 对象的键为稳定列 ID 0–9，值为是否显示。",
-        "terminal_visible_columns" => "选择终端行情表中显示的列；默认显示股票名称、价格、涨跌幅。",
+        "terminal_visible_columns" => {
+            "终端行情表的列列表，按当前显示顺序排列。Space/Enter 显示或隐藏，Shift+↑/↓ 调整顺序。"
+        }
         "terminal_column_order" => "勾选终端列及其顺序；取消后重新勾选会移到末尾。",
         "terminal_column_widths" => "终端列宽 JSON；缺省宽度按内容适配。",
         "terminal_tone_columns" => "选择按涨跌颜色显示的列；未选择的列使用终端默认文字色。",
@@ -667,7 +688,7 @@ fn label(field: &str) -> &str {
         "down_color" => "下跌颜色",
         "flat_color" => "平盘颜色",
         "simple_mode_enabled" => "简洁显示模式",
-        "terminal_visible_columns" => "终端显示列",
+        "terminal_visible_columns" => "终端显示列与顺序",
         "terminal_column_order" => "终端列顺序",
         "terminal_column_widths" => "终端列宽（JSON）",
         "terminal_tone_columns" => "终端涨跌颜色列",
@@ -753,7 +774,7 @@ fn english_label(field: &str) -> String {
         "quote_snapshot_secs" => "Full snapshot interval (seconds)".into(),
         "daily_kline_ma_periods" => "Moving average periods".into(),
         "daily_kline_days" => "Visible candle count".into(),
-        "terminal_visible_columns" => "Terminal visible columns".into(),
+        "terminal_visible_columns" => "Terminal columns & order".into(),
         "terminal_column_order" => "Terminal column order".into(),
         "terminal_column_widths" => "Terminal column widths (JSON)".into(),
         "terminal_tone_columns" => "Columns using change colors".into(),
@@ -788,6 +809,9 @@ fn english_help(field: &str) -> &'static str {
     match field {
         "terminal_disguise_choice" => {
             "Home page disguise. Off shows quotes; press h to toggle, hold Space to peek and release to restore."
+        }
+        "terminal_visible_columns" => {
+            "Space/Enter toggles visibility; Shift+Up/Down reorders columns."
         }
         "terminal_page_shortcut_modifier" => "Choose the modifier for page switching shortcuts.",
         "terminal_theme" => "Terminal theme; Custom uses the configured terminal colors.",
@@ -1102,11 +1126,39 @@ mod tests {
                 .any(|field| field.key == "appearance.terminal_tone_columns")
         );
         assert!(
-            sections(&Config::default())
-                .into_iter()
-                .flat_map(|section| section.fields)
+            !fields
+                .iter()
                 .any(|field| field.key == "appearance.terminal_column_order")
         );
+        let option_values = |field: &SettingField| -> Vec<String> {
+            let FieldKind::MultiChoice { options } = &field.kind else {
+                panic!("terminal columns must be a MultiChoice field");
+            };
+            options.iter().map(|(value, _)| value.clone()).collect()
+        };
+        assert_eq!(
+            option_values(visible),
+            ["1", "2", "3", "4", "9", "7", "0", "5", "6", "8"]
+        );
+
+        config.appearance.language = "zh_CN".into();
+        set_value(
+            &mut config,
+            "appearance.terminal_column_order",
+            json!([2, 1, 0, 3, 4, 5, 6, 7, 8, 9]),
+        )
+        .unwrap();
+        let reordered = sections(&config)
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .find(|field| field.key == "appearance.terminal_visible_columns")
+            .unwrap();
+        let FieldKind::MultiChoice { options } = &reordered.kind else {
+            panic!("terminal columns must be a MultiChoice field");
+        };
+        assert_eq!(options[0], ("2".into(), "1. 价格".into()));
+        assert_eq!(options[1], ("1".into(), "2. 股票名称".into()));
+        assert_eq!(options.len(), 10);
     }
 
     #[test]

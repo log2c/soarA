@@ -1057,7 +1057,7 @@ fn handle_key_state(
             adjust_selected_number(snapshot, bridge, *section, *selected, -1.0);
             false
         }
-        KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *page == Page::Settings => {
+        KeyCode::Left | KeyCode::Right if *page == Page::Settings => {
             if let Some(field) = snapshot
                 .settings
                 .sections
@@ -1069,23 +1069,15 @@ fn handle_key_state(
                     FieldKind::MultiChoice { options } if !options.is_empty() => {
                         if key == KeyCode::Left {
                             *option_focus = option_focus.saturating_sub(1);
-                        } else if key == KeyCode::Right {
-                            *option_focus = (*option_focus + 1).min(options.len() - 1);
                         } else {
-                            toggle_multi_choice(field, *option_focus, bridge);
+                            *option_focus = (*option_focus + 1).min(options.len() - 1);
                         }
                     }
                     FieldKind::Choice { options } if !options.is_empty() => {
                         if key == KeyCode::Left {
                             *option_focus = option_focus.saturating_sub(1);
-                        } else if key == KeyCode::Right {
+                        } else {
                             *option_focus = (*option_focus + 1).min(options.len() - 1);
-                        } else if let Some((value, _)) = options.get(*option_focus % options.len())
-                        {
-                            let _ = bridge.send(UiCommand::SetSetting {
-                                key: field.key.clone(),
-                                value: json!(value),
-                            });
                         }
                     }
                     _ => {}
@@ -1102,13 +1094,41 @@ fn handle_key_state(
                 .get(*section)
                 .and_then(|s| s.fields.get(*selected))
                 && field.enabled
-                && matches!(field.kind, FieldKind::Bool)
             {
-                let _ = bridge.send(UiCommand::SetSetting {
-                    key: field.key.clone(),
-                    value: json!(!field.value.as_bool().unwrap_or(false)),
-                });
+                match &field.kind {
+                    FieldKind::Bool => {
+                        let _ = bridge.send(UiCommand::SetSetting {
+                            key: field.key.clone(),
+                            value: json!(!field.value.as_bool().unwrap_or(false)),
+                        });
+                    }
+                    FieldKind::MultiChoice { .. } => {
+                        toggle_multi_choice(field, *option_focus, bridge);
+                    }
+                    FieldKind::Choice { options } if !options.is_empty() => {
+                        if let Some((value, _)) = options.get(*option_focus % options.len()) {
+                            let _ = bridge.send(UiCommand::SetSetting {
+                                key: field.key.clone(),
+                                value: json!(value),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
             }
+            false
+        }
+        KeyCode::Up | KeyCode::Down
+            if *page == Page::Settings && modifiers == KeyModifiers::SHIFT =>
+        {
+            move_terminal_column_choice(
+                snapshot,
+                bridge,
+                *section,
+                *selected,
+                option_focus,
+                key == KeyCode::Up,
+            );
             false
         }
         KeyCode::Down | KeyCode::Char('j') => {
@@ -1654,6 +1674,61 @@ fn toggle_multi_choice(field: &SettingField, focus: usize, bridge: &UiBridge) {
     }
 }
 
+fn move_terminal_column_choice(
+    snapshot: &AppSnapshot,
+    bridge: &UiBridge,
+    section: usize,
+    selected: usize,
+    option_focus: &mut usize,
+    up: bool,
+) {
+    let Some(field) = snapshot
+        .settings
+        .sections
+        .get(section)
+        .and_then(|section| section.fields.get(selected))
+    else {
+        return;
+    };
+    if field.key != "appearance.terminal_visible_columns" {
+        return;
+    }
+    let FieldKind::MultiChoice { options } = &field.kind else {
+        return;
+    };
+    let mut ids: Vec<i32> = options
+        .iter()
+        .filter_map(|(value, _)| value.parse::<i32>().ok())
+        .collect();
+    if ids.len() < 2 {
+        return;
+    }
+    let index = (*option_focus).min(ids.len() - 1);
+    let target = if up {
+        match index.checked_sub(1) {
+            Some(target) => target,
+            None => return,
+        }
+    } else if index + 1 < ids.len() {
+        index + 1
+    } else {
+        return;
+    };
+    ids.swap(index, target);
+    *option_focus = target;
+    let _ = bridge.send(UiCommand::SetSetting {
+        key: "appearance.terminal_column_order".into(),
+        value: json!(ids),
+    });
+}
+
+fn strip_order_number(label: &str) -> &str {
+    label
+        .split_once(". ")
+        .map(|(_, rest)| rest)
+        .unwrap_or(label)
+}
+
 fn color_hex(value: &Value) -> Option<String> {
     let r = value.get("r")?.as_u64()?;
     let g = value.get("g")?.as_u64()?;
@@ -1957,12 +2032,16 @@ fn draw_settings(
         ClickAction::SettingsRow,
     );
     let hint = if let Some(field) = fields.get(selected) {
-        let control = match &field.kind {
-            FieldKind::Bool => "Enter/Space 勾选",
-            FieldKind::MultiChoice { .. } | FieldKind::Choice { .. } => {
-                "←/→ 选择选项  Space/Enter 勾选"
+        let control = if field.key == "appearance.terminal_visible_columns" {
+            "←/→ 选择列  Space/Enter 显示/隐藏  Shift+↑/↓ 调整顺序"
+        } else {
+            match &field.kind {
+                FieldKind::Bool => "Enter/Space 勾选",
+                FieldKind::MultiChoice { .. } | FieldKind::Choice { .. } => {
+                    "←/→ 选择选项  Space/Enter 勾选"
+                }
+                _ => "Enter 编辑  ←/→ 移动光标",
             }
-            _ => "Enter 编辑  ←/→ 移动光标",
         };
         format!(
             "{control} · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {} · {}",
@@ -2066,9 +2145,29 @@ fn setting_display_value(field: &SettingField, _option_focus: usize) -> String {
             "[ ]"
         }
         .into(),
-        FieldKind::MultiChoice { .. } => {
-            let count = field.value.as_array().map_or(0, Vec::len);
-            format!("{count} 项已勾选")
+        FieldKind::MultiChoice { options } => {
+            if field.key == "appearance.terminal_visible_columns" {
+                let values = field.value.as_array().cloned().unwrap_or_default();
+                let selected: Vec<&str> = options
+                    .iter()
+                    .filter(|(value, _)| {
+                        let candidate = value
+                            .parse::<i64>()
+                            .map(|number| json!(number))
+                            .unwrap_or_else(|_| json!(value));
+                        values.contains(&candidate)
+                    })
+                    .map(|(_, label)| strip_order_number(label))
+                    .collect();
+                if selected.is_empty() {
+                    "（无）".into()
+                } else {
+                    selected.join(" ")
+                }
+            } else {
+                let count = field.value.as_array().map_or(0, Vec::len);
+                format!("{count} 项已勾选")
+            }
         }
         FieldKind::Choice { options } => {
             let current = field.value.as_str().unwrap_or_default();
@@ -4852,5 +4951,119 @@ mod tests {
                 hover: false
             })
         ));
+    }
+
+    #[test]
+    fn terminal_column_setting_toggles_visibility_and_reorders_without_separate_field() {
+        use soara_application::ui::{SettingField, SettingsSection};
+        let options = [
+            ("1", "1. 名称"),
+            ("2", "2. 价格"),
+            ("3", "3. 涨跌幅"),
+            ("4", "4. 涨跌额"),
+            ("9", "5. 涨速"),
+            ("7", "6. 成本收益"),
+            ("0", "7. 代码"),
+            ("5", "8. 指标"),
+            ("6", "9. 成本"),
+            ("8", "10. 回本涨幅"),
+        ]
+        .into_iter()
+        .map(|(value, label)| (value.to_owned(), label.to_owned()))
+        .collect();
+        let mut snapshot = AppSnapshot::default();
+        snapshot.settings.sections = vec![SettingsSection {
+            id: "style".into(),
+            title: "样式".into(),
+            fields: vec![SettingField {
+                key: "appearance.terminal_visible_columns".into(),
+                label: "终端显示列与顺序".into(),
+                help: "Space/Enter 显示或隐藏，Shift+↑/↓ 调整顺序".into(),
+                value: json!([1, 2, 3, 4, 9, 7]),
+                kind: FieldKind::MultiChoice { options },
+                enabled: true,
+            }],
+        }];
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Settings;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        handle_key_state(
+            KeyCode::Down,
+            KeyModifiers::SHIFT,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(option_focus, 1);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetSetting { key, value })
+                if key == "appearance.terminal_column_order"
+                    && value == json!([2, 1, 3, 4, 9, 7, 0, 5, 6, 8])
+        ));
+        handle_key_state(
+            KeyCode::Up,
+            KeyModifiers::SHIFT,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(option_focus, 0);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetSetting { key, value })
+                if key == "appearance.terminal_column_order"
+                    && value == json!([2, 1, 3, 4, 9, 7, 0, 5, 6, 8])
+        ));
+        option_focus = 1;
+        handle_key_state(
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetSetting { key, value })
+                if key == "appearance.terminal_visible_columns"
+                    && value == json!([1, 3, 4, 9, 7])
+        ));
+        let field = &snapshot.settings.sections[0].fields[0];
+        assert_eq!(
+            setting_display_value(field, 0),
+            "名称 价格 涨跌幅 涨跌额 涨速 成本收益"
+        );
     }
 }
