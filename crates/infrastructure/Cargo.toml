@@ -1,0 +1,30 @@
+[package]
+name = "soara-infrastructure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+soara-domain.workspace = true
+soara-platform.workspace = true
+getrandom = "0.3"
+chrono.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tempfile.workspace = true
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

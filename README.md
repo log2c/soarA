@@ -1,0 +1,113 @@
+<div align="center">
+
+<img src="assets/icons/icon.png" width="96" height="96" alt="soarA 应用图标" />
+
+# soarA
+
+**Rust 终端行情与投资组合管理工具**
+
+<sub>所有代码纯 `AI` 驱动，完全没有牛马味儿</sub>
+
+<img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0f766e" alt="platform" />
+<img src="https://img.shields.io/badge/Rust-1.100-CE422B?logo=rust&logoColor=white" alt="Rust 1.100" />
+<img src="https://img.shields.io/badge/UI-Ratatui-4B8BBE" alt="Ratatui" />
+<img src="https://img.shields.io/badge/%E8%A1%8C%E6%83%85-%E9%80%9A%E8%BE%BE%E4%BF%A1-dc2626" alt="通达信行情" />
+<img src="https://img.shields.io/badge/license-Non--Commercial-orange" alt="license" />
+
+<br />
+
+[下载安装](https://github.com/log2c/soarA/releases) · [开发说明](docs/rust-development.md) · [架构](docs/architecture.md) · [旧数据导入](docs/migration.md)
+
+</div>
+
+soarA 是面向 macOS、Windows 和 Linux 的 Ratatui 终端看盘工具：自选行情、分组、大盘、分时与 K 线、提醒、Gist 同步和设置都在同一终端界面中完成。配置保存在平台配置目录的 `config.toml`，自选保存在 `~/.soarA/watchlist.yaml`。
+
+## 界面预览
+
+截图来自 macOS Terminal.app 中的真实运行结果，使用隔离演示目录与公开证券，行情数据会随交易日和接口响应变化。
+
+### 行情首页
+
+![soarA Ratatui 终端行情首页，含指数与公开演示自选](docs/screenshots/terminal-home.png)
+
+### 分时图
+
+显示价格、均价、昨收、持仓成本与盈亏、交易时间轴，以及按涨跌着色的成交量。
+
+![soarA Ratatui 终端贵州茅台分时图与成交量](docs/screenshots/terminal-timeline.png)
+
+### 日 K 图
+
+显示 OHLC、均线、成本参考线、成交量与可缩放平移的历史区间；按 `a` 可快速开关均线。
+
+![soarA Ratatui 终端贵州茅台日 K 图、均线与成交量](docs/screenshots/terminal-daily.png)
+
+### 大盘行情
+
+显示涨跌趋势、涨跌停池、热门概念榜、完整 7×2 指数卡片与成分股入口。
+
+![soarA Ratatui 终端大盘行情页面](docs/screenshots/terminal-market.png)
+
+## 快捷操作
+
+- `Alt+1`–`Alt+0`：行情、设置、市场、自选、分组、提醒、更新、同步、诊断、指数；可在“样式”中改为 `Ctrl+Alt+数字` 或 `F1`–`F10`。
+- 方向键或 `j`/`k` 选择，Enter 打开/编辑；图表用 `t`/`5`/`d`/`w`/`m` 切换分时、五日、日 K、周 K、月 K，`+`/`-` 缩放，`a` 开关均线，`Esc`/`q` 返回上一页。
+- 首页普通数字键切换分组；首页按 `q` 不退出以避免误触，`Ctrl+Q`/`Ctrl+C` 退出。
+- 设置页用 `Tab`/`Shift-Tab` 切换分类；“摸鱼伪装 / 简洁模式”只作用于首页，按住空格临时显示真实行情。
+
+## 下载与运行
+
+从 [GitHub Releases](https://github.com/log2c/soarA/releases) 下载对应平台的压缩包并解压。终端中运行 `soara`（Windows 为 `soara.exe`）；macOS 的 `SoarA.app` 会在 Terminal.app 中启动 TUI。运行时需要支持 Unicode 与 ANSI 转义序列的交互式终端。
+
+macOS Terminal.app 默认 `Alt+数字` 需开启“设置 → 描述文件 → 键盘 → 将 Option 键用作 Meta 键”，或在样式中改用其他快捷键修饰键。
+
+## 从源码构建
+
+需要 Rust 1.100.0（由 `rust-toolchain.toml` 固定）和对应平台的 C 编译工具链。
+
+```sh
+cargo build -p soara --locked
+cargo run -p soara --locked
+```
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build -p soara --release --locked
+bash scripts/package-macos.sh arm64
+pwsh -File scripts/package-windows.ps1
+```
+
+打包产物位于 `target/package/`。
+
+## 数据与日志
+
+- 用户配置：平台配置目录中的 `config.toml`，包含网络、TDX、界面、提醒、更新及 Gist 设置。
+- 自选：`~/.soarA/watchlist.yaml`，包含自选、分组、成本与“所有”组位置。
+- 日志：Windows `%LOCALAPPDATA%/soarA/logs`，macOS `~/Library/Logs/soarA`，Linux `~/.local/share/soarA/logs`。
+- 隔离运行：`--data-dir <目录>` 下的 `config/config.toml`、`data/watchlist.yaml` 与 `logs/`。
+- Gist 同步只传输 `watchlist.yaml`；旧 `data.yaml` 通过 `--import-legacy` 显式导入，见 [旧数据导入](docs/migration.md)。
+
+## 工程结构
+
+| 路径 | 职责 |
+|---|---|
+| `apps/soara` | 终端入口、服务组装和启动诊断 |
+| `crates/domain` | 证券、配置、交易时段、报价合并、金融及图表计算 |
+| `crates/application` | 业务端口、状态机、命令和 UI 快照 |
+| `crates/tdx` | 行情适配、连接池、证券目录、报价推送及行情聚合 |
+| `crates/infrastructure` | TOML/YAML、HTTP、Gist、更新、路径与日志 |
+| `crates/platform` | 网卡、单实例、崩溃诊断和系统服务 |
+| `crates/ui-ratatui` | Ratatui 页面、表单、终端图表、主题与键盘输入 |
+
+## 授权与鸣谢
+
+项目采用 [仓库 LICENSE](LICENSE)，允许个人、学习和其他非商业用途，禁止商业用途。
+
+- [ratatui/ratatui](https://github.com/ratatui/ratatui)：Rust 终端 UI。
+- [log2c/tdx](https://github.com/log2c/tdx/tree/rust-rewrite)：行情协议 Rust 库（MIT）。
+- [bensema/gotdx](https://github.com/bensema/gotdx)：协议字段与行情行为的参考实现。
+- 通达信、同花顺与东方财富：行情及市场统计数据。
+
+本项目与上述服务和品牌无官方关联。行情展示不构成投资建议，第三方接口可用性由对应服务决定。

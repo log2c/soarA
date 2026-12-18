@@ -1,0 +1,70 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SoarA: Debug (Rust)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/debug/soara",
+      "windows": {
+        "program": "${workspaceFolder}/target/debug/soara.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (debug)"
+    },
+    {
+      "name": "SoarA: Debug (Rust, offline settings)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/debug/soara",
+      "windows": {
+        "program": "${workspaceFolder}/target/debug/soara.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data",
+        "--offline",
+        "--settings"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (debug)"
+    },
+    {
+      "name": "SoarA: Debug (Rust, release with symbols)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/vscode-release/release/soara",
+      "windows": {
+        "program": "${workspaceFolder}/target/vscode-release/release/soara.exe"
+      },
+      "args": [
+        "--data-dir",
+        "${workspaceFolder}/target/vscode/data"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "RUST_BACKTRACE": "1"
+      },
+      "sourceLanguages": ["rust"],
+      "terminal": "integrated",
+      "stopOnEntry": false,
+      "preLaunchTask": "Rust: Build (release with symbols)"
+    }
+  ]
+}

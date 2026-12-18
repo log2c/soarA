@@ -1,0 +1,29 @@
+[package]
+name = "soara"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../../LICENSE"
+default-run = "soara"
+
+[dependencies]
+soara-domain.workspace = true
+soara-application.workspace = true
+soara-tdx.workspace = true
+soara-infrastructure.workspace = true
+soara-platform.workspace = true
+soara-ui-ratatui.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+
+[lints]
+workspace = true
