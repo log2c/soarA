@@ -75,8 +75,8 @@ curl -fsSL https://raw.githubusercontent.com/log2c/soarA/dev/scripts/install.sh 
 也可以使用本地发布包或指定版本：
 
 ```sh
-bash scripts/install.sh --from SoarA-linux-release-v0.0.2-beta.2-x86_64.zip
-bash scripts/install.sh --tag v0.0.2-beta.2
+bash scripts/install.sh --from SoarA-linux-release-v0.0.2-beta.3-x86_64.zip
+bash scripts/install.sh --tag v0.0.2-beta.3
 ```
 
 默认路径：macOS 应用位于 `~/Applications/SoarA.app`，Linux 位于 `~/.local/share/soarA/SoarA/`；命令安装到 PATH 中第一个可写目录（如 `/opt/homebrew/bin` 或 `~/.local/bin`）。安装完成后在终端直接输入 `soara` 即可运行。
