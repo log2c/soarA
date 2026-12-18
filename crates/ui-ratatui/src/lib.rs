@@ -84,6 +84,10 @@ struct UiLocalState {
     disguise_remembered: Option<TerminalDisguiseMode>,
     cursor_hidden: bool,
     cost_edit_code: Option<String>,
+    watch_add_mode: bool,
+    watch_add_query: String,
+    watch_result_focus: usize,
+    watch_delete_confirm: Option<(String, String)>,
     click_targets: RefCell<Vec<(Rect, ClickAction)>>,
 }
 
@@ -152,6 +156,14 @@ fn selected_sync_action(
     }
     let index = selected.checked_sub(section.fields.len())?;
     SYNC_ACTIONS.get(index).map(|(_, _, choice)| *choice)
+}
+
+fn is_update_action(snapshot: &AppSnapshot, section: usize, selected: usize) -> bool {
+    snapshot
+        .settings
+        .sections
+        .get(section)
+        .is_some_and(|section| section.id == "update" && selected == section.fields.len())
 }
 
 fn request_sync_action(choice: SyncChoice, bridge: &UiBridge, local: &mut UiLocalState) {
@@ -648,6 +660,18 @@ fn handle_key_state(
         let _ = bridge.send(UiCommand::Quit);
         return true;
     }
+    if let Some((code, _name)) = local.watch_delete_confirm.clone() {
+        match key {
+            KeyCode::Esc | KeyCode::Char('n' | 'q') => local.watch_delete_confirm = None,
+            KeyCode::Enter | KeyCode::Char('y') => {
+                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Remove(code)));
+                local.watch_delete_confirm = None;
+                *selected = (*selected).min(snapshot.settings.watchlist.len().saturating_sub(1));
+            }
+            _ => {}
+        }
+        return false;
+    }
     if let Some(choice) = local.sync_confirm {
         match key {
             KeyCode::Esc | KeyCode::Char('n' | 'q') => local.sync_confirm = None,
@@ -674,7 +698,7 @@ fn handle_key_state(
         switch_page(bridge, *page, next, selected);
         *page = next;
         *editing = None;
-        local.cost_edit_code = None;
+        reset_watch_edit_state(local);
         *option_focus = option_focus_for(snapshot, next, *section, *selected);
         return false;
     }
@@ -747,6 +771,16 @@ fn handle_key_state(
                         }));
                         local.cost_edit_code = None;
                         *editing = None;
+                    } else if local.watch_add_mode {
+                        let query = buffer.text.trim().to_owned();
+                        if query.is_empty() {
+                            buffer.error = Some("请输入代码或名称".into());
+                            return false;
+                        }
+                        local.watch_add_query = query.clone();
+                        local.watch_result_focus = 0;
+                        *editing = None;
+                        let _ = bridge.send(UiCommand::Search(query));
                     } else {
                         let _ = bridge.send(UiCommand::Search(buffer.text.clone()));
                         *editing = None;
@@ -860,6 +894,10 @@ fn handle_key_state(
             leave_chart(bridge, page, selected, local);
             false
         }
+        KeyCode::Esc if *page == Page::Watchlist && local.watch_add_mode => {
+            exit_watch_add_mode(local, editing, bridge);
+            false
+        }
         KeyCode::Esc if *page != Page::Quotes => {
             let current = *page;
             switch_page(bridge, current, Page::Quotes, selected);
@@ -927,35 +965,47 @@ fn handle_key_state(
             let _ = bridge.send(UiCommand::Refresh);
             false
         }
-        KeyCode::Char('/') if *page == Page::Watchlist => {
-            local.cost_edit_code = None;
-            *editing = Some(EditorBuffer::default());
-            false
-        }
-        KeyCode::Char('e') if *page == Page::Watchlist => {
-            start_watch_cost_edit(snapshot, *selected, editing, local);
-            false
-        }
-        KeyCode::Char('a') if *page == Page::Watchlist => {
-            if *selected < snapshot.settings.search_results.len()
-                && let Some(item) = snapshot.settings.search_results.get(*selected)
-            {
-                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
+        KeyCode::Char('/') | KeyCode::Char('n') if *page == Page::Watchlist => {
+            if local.watch_add_mode {
+                local.cost_edit_code = None;
+                *editing = Some(EditorBuffer::from(local.watch_add_query.clone()));
+            } else {
+                enter_watch_add_mode(local, editing, bridge);
             }
             false
         }
-        KeyCode::Char('x') if *page == Page::Watchlist => {
-            let index = selected.saturating_sub(snapshot.settings.search_results.len());
-            if *selected >= snapshot.settings.search_results.len()
-                && let Some(item) = snapshot.settings.watchlist.get(index)
+        KeyCode::Char('a') if *page == Page::Watchlist => {
+            if local.watch_add_mode {
+                if let Some(item) = snapshot
+                    .settings
+                    .search_results
+                    .get(local.watch_result_focus)
+                {
+                    let _ =
+                        bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
+                }
+                let _ = bridge.send(UiCommand::Search(String::new()));
+                local.watch_add_mode = false;
+                local.watch_add_query.clear();
+                local.watch_result_focus = 0;
+            } else {
+                enter_watch_add_mode(local, editing, bridge);
+            }
+            false
+        }
+        KeyCode::Char('e') if *page == Page::Watchlist && !local.watch_add_mode => {
+            if *selected >= 1 {
+                start_watch_cost_edit(snapshot, *selected - 1, editing, local);
+            }
+            false
+        }
+        KeyCode::Delete | KeyCode::Backspace
+            if *page == Page::Watchlist && !local.watch_add_mode =>
+        {
+            if *selected >= 1
+                && let Some(item) = snapshot.settings.watchlist.get(*selected - 1)
             {
-                let _ = bridge.send(UiCommand::MutateWatchlist(WatchMutation::Remove(
-                    item.code.clone(),
-                )));
-                *selected = snapshot.settings.search_results.len()
-                    + index
-                        .saturating_sub(1)
-                        .min(snapshot.settings.watchlist.len().saturating_sub(2));
+                local.watch_delete_confirm = Some((item.code.clone(), item.name.clone()));
             }
             false
         }
@@ -1122,6 +1172,8 @@ fn handle_key_state(
         KeyCode::Char(' ') if *page == Page::Settings => {
             if let Some(choice) = selected_sync_action(snapshot, *section, *selected) {
                 request_sync_action(choice, bridge, local);
+            } else if is_update_action(snapshot, *section, *selected) {
+                let _ = bridge.send(UiCommand::CheckUpdates);
             } else if let Some(field) = snapshot
                 .settings
                 .sections
@@ -1152,6 +1204,17 @@ fn handle_key_state(
             }
             false
         }
+        KeyCode::Down | KeyCode::Char('j') if *page == Page::Watchlist && local.watch_add_mode => {
+            let count = snapshot.settings.search_results.len();
+            if count > 0 {
+                local.watch_result_focus = (local.watch_result_focus + 1).min(count - 1);
+            }
+            false
+        }
+        KeyCode::Up | KeyCode::Char('k') if *page == Page::Watchlist && local.watch_add_mode => {
+            local.watch_result_focus = local.watch_result_focus.saturating_sub(1);
+            false
+        }
         KeyCode::Up | KeyCode::Down
             if *page == Page::Settings && modifiers == KeyModifiers::SHIFT =>
         {
@@ -1165,10 +1228,25 @@ fn handle_key_state(
             );
             false
         }
+        KeyCode::Char('K') | KeyCode::Char('J') if *page == Page::Settings => {
+            move_terminal_column_choice(
+                snapshot,
+                bridge,
+                *section,
+                *selected,
+                option_focus,
+                key == KeyCode::Char('K'),
+            );
+            false
+        }
         KeyCode::Up | KeyCode::Down
             if *page == Page::Groups && modifiers == KeyModifiers::SHIFT =>
         {
             move_watch_group(snapshot, bridge, selected, key == KeyCode::Up);
+            false
+        }
+        KeyCode::Char('K') | KeyCode::Char('J') if *page == Page::Groups => {
+            move_watch_group(snapshot, bridge, selected, key == KeyCode::Char('K'));
             false
         }
         KeyCode::Down | KeyCode::Char('j') => {
@@ -1237,7 +1315,8 @@ fn handle_mouse(
         mouse.kind,
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
     ) {
-        if editing.is_none() && local.sync_confirm.is_none() {
+        if editing.is_none() && local.sync_confirm.is_none() && local.watch_delete_confirm.is_none()
+        {
             let key = if mouse.kind == MouseEventKind::ScrollUp {
                 KeyCode::Up
             } else {
@@ -1261,7 +1340,10 @@ fn handle_mouse(
         }
         return;
     }
-    if mouse.kind != MouseEventKind::Down(MouseButton::Left) || local.sync_confirm.is_some() {
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left)
+        || local.sync_confirm.is_some()
+        || local.watch_delete_confirm.is_some()
+    {
         return;
     }
     let position = ratatui::layout::Position::new(mouse.column, mouse.row);
@@ -1283,6 +1365,7 @@ fn handle_mouse(
             if next != *page {
                 local.chart_return = None;
                 local.sync_confirm = None;
+                reset_watch_edit_state(local);
             }
             switch_page(bridge, *page, next, selected);
             *page = next;
@@ -1368,7 +1451,8 @@ fn handle_mouse(
                     .get(*section)
                     .and_then(|section| section.fields.get(index))
                     .is_some_and(|field| field.enabled && matches!(field.kind, FieldKind::Bool))
-                    || selected_sync_action(snapshot, *section, index).is_some();
+                    || selected_sync_action(snapshot, *section, index).is_some()
+                    || is_update_action(snapshot, *section, index);
                 if was_selected || direct {
                     activate_selected(
                         snapshot,
@@ -1409,8 +1493,25 @@ fn handle_mouse(
             }
         }
         ClickAction::WatchlistRow(index) => {
-            let count = page_item_count(snapshot, Page::Watchlist, 0);
-            if index < count {
+            if local.watch_add_mode {
+                let count = snapshot.settings.search_results.len();
+                if index < count {
+                    if local.watch_result_focus == index {
+                        activate_selected(
+                            snapshot,
+                            bridge,
+                            page,
+                            selected,
+                            *section,
+                            editing,
+                            option_focus,
+                            local,
+                        );
+                    } else {
+                        local.watch_result_focus = index;
+                    }
+                }
+            } else if index < snapshot.settings.watchlist.len() + 1 {
                 if *selected == index {
                     activate_selected(
                         snapshot,
@@ -1521,13 +1622,13 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
                 section.fields.len()
                     + if section.id == "sync" {
                         SYNC_ACTIONS.len()
+                    } else if section.id == "update" {
+                        1
                     } else {
                         0
                     }
             }),
-        Page::Watchlist => {
-            snapshot.settings.search_results.len() + snapshot.settings.watchlist.len()
-        }
+        Page::Watchlist => snapshot.settings.watchlist.len() + 1,
         Page::Indexes => snapshot.settings.available_indexes.len(),
         Page::Groups => snapshot.settings.groups.len(),
         Page::Alerts => snapshot.settings.alert_rules.len(),
@@ -1562,18 +1663,32 @@ fn activate_selected(
             }
         }
         Page::Watchlist => {
-            if *selected < snapshot.settings.search_results.len() {
-                if let Some(item) = snapshot.settings.search_results.get(*selected) {
+            if local.watch_add_mode {
+                if let Some(item) = snapshot
+                    .settings
+                    .search_results
+                    .get(local.watch_result_focus)
+                {
                     let _ =
                         bridge.send(UiCommand::MutateWatchlist(WatchMutation::Add(item.clone())));
                 }
+                let _ = bridge.send(UiCommand::Search(String::new()));
+                local.watch_add_mode = false;
+                local.watch_add_query.clear();
+                local.watch_result_focus = 0;
+            } else if *selected == 0 {
+                enter_watch_add_mode(local, editing, bridge);
             } else {
-                start_watch_cost_edit(snapshot, *selected, editing, local);
+                start_watch_cost_edit(snapshot, *selected - 1, editing, local);
             }
         }
         Page::Settings => {
             if let Some(choice) = selected_sync_action(snapshot, section, *selected) {
                 request_sync_action(choice, bridge, local);
+                return false;
+            }
+            if is_update_action(snapshot, section, *selected) {
+                let _ = bridge.send(UiCommand::CheckUpdates);
                 return false;
             }
             if let Some(field) = snapshot
@@ -1717,18 +1832,48 @@ fn toggle_multi_choice(field: &SettingField, focus: usize, bridge: &UiBridge) {
     }
 }
 
+fn reset_watch_edit_state(local: &mut UiLocalState) {
+    local.cost_edit_code = None;
+    local.watch_add_mode = false;
+    local.watch_add_query.clear();
+    local.watch_result_focus = 0;
+    local.watch_delete_confirm = None;
+}
+
+fn enter_watch_add_mode(
+    local: &mut UiLocalState,
+    editing: &mut Option<EditorBuffer>,
+    bridge: &UiBridge,
+) {
+    local.cost_edit_code = None;
+    local.watch_add_mode = true;
+    local.watch_add_query.clear();
+    local.watch_result_focus = 0;
+    *editing = Some(EditorBuffer::default());
+    let _ = bridge.send(UiCommand::Search(String::new()));
+}
+
+fn exit_watch_add_mode(
+    local: &mut UiLocalState,
+    editing: &mut Option<EditorBuffer>,
+    bridge: &UiBridge,
+) {
+    local.watch_add_mode = false;
+    local.watch_add_query.clear();
+    local.watch_result_focus = 0;
+    *editing = None;
+    let _ = bridge.send(UiCommand::Search(String::new()));
+}
+
 fn start_watch_cost_edit(
     snapshot: &AppSnapshot,
-    selected: usize,
+    watchlist_index: usize,
     editing: &mut Option<EditorBuffer>,
     local: &mut UiLocalState,
 ) {
-    let search_len = snapshot.settings.search_results.len();
-    if selected < search_len {
-        return;
-    }
-    if let Some(item) = snapshot.settings.watchlist.get(selected - search_len) {
+    if let Some(item) = snapshot.settings.watchlist.get(watchlist_index) {
         local.cost_edit_code = Some(item.code.clone());
+        local.watch_add_mode = false;
         *editing = Some(
             item.cost
                 .map(|value| format!("{value}"))
@@ -1959,13 +2104,20 @@ fn draw_with_theme(
             market_styles(theme),
             local,
         ),
-        Page::Watchlist => draw_watchlist(frame, content, snapshot, selected, editing, local),
+        Page::Watchlist => {
+            draw_watchlist(frame, content, snapshot, selected, editing, theme, local)
+        }
         Page::Indexes => draw_indexes(frame, content, snapshot, selected, local),
         Page::Groups => draw_groups(frame, content, snapshot, selected, local),
         Page::Alerts => draw_alerts(frame, content, snapshot, selected, local),
         Page::Sync => draw_sync(frame, content, snapshot, local.sync_confirm, theme),
         Page::Update => draw_update(frame, content, snapshot),
         Page::Diagnostics => draw_diagnostics(frame, content, snapshot, editing),
+    }
+    if page == Page::Watchlist
+        && let Some((code, name)) = local.watch_delete_confirm.as_ref()
+    {
+        draw_watch_delete_confirm(frame, content, name, code, theme);
     }
     if show_function_menu {
         draw_function_menu(
@@ -2049,6 +2201,7 @@ fn draw_settings(
     );
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
     let is_sync = section.is_some_and(|section| section.id == "sync");
+    let is_update = section.is_some_and(|section| section.id == "update");
     let mut rows: Vec<Row> = fields
         .iter()
         .enumerate()
@@ -2071,6 +2224,22 @@ fn draw_settings(
             Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
         })
         .collect();
+    if is_update {
+        let index = fields.len();
+        let marker = if index == selected { "›" } else { " " };
+        let state = if index == selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        rows.push(
+            Row::new(vec![
+                format!("{marker} 检查更新"),
+                "立即检查 GitHub 发布版本 · Enter/Space 执行".into(),
+            ])
+            .style(state),
+        );
+    }
     if is_sync {
         for (action_index, (label, key, choice)) in SYNC_ACTIONS.iter().enumerate() {
             let index = fields.len() + action_index;
@@ -2131,7 +2300,7 @@ fn draw_settings(
     );
     let hint = if let Some(field) = fields.get(selected) {
         let control = if field.key == "appearance.terminal_visible_columns" {
-            "←/→ 选择列  Space/Enter 显示/隐藏  Shift+↑/↓ 调整顺序"
+            "←/→ 选择列  Space/Enter 显示/隐藏  J/K 调整顺序"
         } else {
             match &field.kind {
                 FieldKind::Bool => "Enter/Space 勾选",
@@ -2149,6 +2318,11 @@ fn draw_settings(
         format!(
             "Enter/Space 执行 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {} · {}",
             sync_action_description(choice),
+            snapshot.settings.status
+        )
+    } else if is_update_action(snapshot, section_index, selected) {
+        format!(
+            "Enter/Space 执行 · 立即检查更新 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
             snapshot.settings.status
         )
     } else {
@@ -2305,37 +2479,283 @@ fn market_styles(theme: Theme) -> market::MarketStyles {
     }
 }
 
+fn cursor_input_line(prefix: &str, editor: &EditorBuffer, theme: Theme) -> Line<'static> {
+    let base = theme.base();
+    let cursor_style = theme.selected();
+    let cursor = editor.cursor.min(editor.text.len());
+    let before = &editor.text[..cursor];
+    let after = &editor.text[cursor..];
+    let mut spans = vec![Span::styled(prefix.to_owned(), theme.text(theme.accent))];
+    if !before.is_empty() {
+        spans.push(Span::styled(before.to_owned(), base));
+    }
+    let mut chars = after.chars();
+    if let Some(character) = chars.next() {
+        spans.push(Span::styled(character.to_string(), cursor_style));
+        let rest = chars.as_str();
+        if !rest.is_empty() {
+            spans.push(Span::styled(rest.to_owned(), base));
+        }
+    } else {
+        spans.push(Span::styled(" ".to_owned(), cursor_style));
+    }
+    Line::from(spans)
+}
+
+fn draw_watch_delete_confirm(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    name: &str,
+    code: &str,
+    theme: Theme,
+) {
+    let width = area.width.clamp(24, 64);
+    let height = area.height.clamp(5, 8);
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(format!("确认删除 {} ({})？", name, short_code(code))),
+            Line::from("同时会从所有分组中移除该股票。"),
+            Line::from(""),
+            Line::from("Enter / y 确认 · Esc / n 取消"),
+        ])
+        .block(
+            Block::default()
+                .title("确认删除自选")
+                .title_style(theme.heading())
+                .border_style(theme.text(theme.warning))
+                .borders(Borders::ALL),
+        )
+        .style(theme.base())
+        .wrap(ratatui::widgets::Wrap { trim: true }),
+        rect,
+    );
+}
+
 fn draw_watchlist(
     frame: &mut Frame<'_>,
     area: Rect,
     snapshot: &AppSnapshot,
     selected: usize,
     editing: Option<&EditorBuffer>,
+    theme: Theme,
     local: &UiLocalState,
 ) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Length(1),
             Constraint::Min(3),
+            Constraint::Length(1),
         ])
         .split(area);
-    let query = if let (Some(code), Some(editor)) = (local.cost_edit_code.as_deref(), editing) {
-        format!(
-            "编辑成本 {}: {}|  Enter 保存（留空清除）  Esc 取消",
-            short_code(code),
-            editor.text
+    let header_inner = chunks[0];
+    let cost_item = local.cost_edit_code.as_deref().and_then(|code| {
+        snapshot
+            .settings
+            .watchlist
+            .iter()
+            .find(|item| item.code == code)
+    });
+    let cursor_position = editing.map(|editor| {
+        (
+            editor.text[..editor.cursor.min(editor.text.len())]
+                .chars()
+                .count(),
+            editor.text.chars().count(),
         )
-    } else if let Some(editor) = editing {
-        format!("搜索: {}|  Enter 搜索  Esc 取消", editor.text)
+    });
+    let (line1, line2) = if let Some(code) = local.cost_edit_code.as_deref() {
+        let name = cost_item.map(|item| item.name.as_str()).unwrap_or("");
+        let cost = cost_item
+            .and_then(|item| item.cost)
+            .map(|value| format!("{value:.3}"))
+            .unwrap_or_else(|| "未设置".into());
+        let cursor = cursor_position
+            .map(|(position, total)| format!(" · 光标 {position}/{total}"))
+            .unwrap_or_default();
+        (
+            Line::styled(
+                format!(
+                    "编辑成本: {name} ({}) · 当前成本 {cost}{cursor}",
+                    short_code(code)
+                ),
+                theme.heading(),
+            ),
+            editing
+                .map(|editor| cursor_input_line("新成本: ", editor, theme))
+                .unwrap_or_default(),
+        )
+    } else if local.watch_add_mode {
+        let info = if editing.is_some() {
+            let cursor = cursor_position
+                .map(|(position, total)| format!(" · 光标 {position}/{total}"))
+                .unwrap_or_default();
+            format!("添加股票 · 输入代码或名称，Enter 搜索{cursor}")
+        } else if snapshot.settings.search_loading {
+            "添加股票 · 搜索中…".into()
+        } else if !local.watch_add_query.is_empty() {
+            format!(
+                "添加股票 · 搜索“{}” · {} 条结果",
+                local.watch_add_query,
+                snapshot.settings.search_results.len()
+            )
+        } else {
+            "添加股票 · 输入代码或名称搜索".into()
+        };
+        (
+            Line::styled(info, theme.heading()),
+            editing
+                .map(|editor| cursor_input_line("搜索: ", editor, theme))
+                .unwrap_or_default(),
+        )
     } else {
-        "按 / 输入代码或名称，Enter 搜索".into()
+        let add_style = if selected == 0 {
+            theme.selected()
+        } else {
+            theme.heading()
+        };
+        local.push_click(
+            Rect::new(header_inner.x, header_inner.y + 1, header_inner.width, 1),
+            ClickAction::WatchlistRow(0),
+        );
+        (
+            Line::styled(" ＋ 添加股票", add_style),
+            Line::styled(
+                format!("已添加 {} 只自选", snapshot.settings.watchlist.len()),
+                theme.text(theme.muted),
+            ),
+        )
+    };
+    let page_title = if local.cost_edit_code.is_some() {
+        "自选管理 · 编辑成本"
+    } else if local.watch_add_mode {
+        "自选管理 · 添加股票"
+    } else {
+        "自选管理"
     };
     frame.render_widget(
-        Paragraph::new(query).block(Block::default().title("自选管理").borders(Borders::BOTTOM)),
-        chunks[0],
+        Paragraph::new(vec![
+            Line::styled(page_title, theme.heading()),
+            line1,
+            line2,
+        ]),
+        header_inner,
     );
+    let help = if local.cost_edit_code.is_some() {
+        "←/→ 移动光标 · Backspace/Delete 删除字符 · Enter 保存（留空清除成本） · Esc 取消"
+    } else if local.watch_add_mode {
+        "输入代码或名称后 Enter 搜索 · ↑/↓ 选择结果 · Enter/a 添加 · / 重新输入 · Esc 返回"
+    } else {
+        "↑/↓ 选择 · Enter 添加/编辑成本 · e 编辑成本 · Del/Backspace 删除（需确认） · s 保存 · Esc 返回"
+    };
+    frame.render_widget(
+        Paragraph::new(help).style(theme.text(theme.muted)),
+        chunks[1],
+    );
+    if local.watch_add_mode {
+        let block = Block::default().title("搜索结果").borders(Borders::ALL);
+        let inner = block.inner(chunks[2]);
+        let results = &snapshot.settings.search_results;
+        if results.is_empty() {
+            frame.render_widget(block, chunks[2]);
+            let message = if snapshot.settings.search_loading {
+                "正在搜索…"
+            } else if snapshot.settings.search_error.is_some() {
+                ""
+            } else if local.watch_add_query.is_empty() {
+                "输入代码或名称后按 Enter 搜索"
+            } else {
+                "没有找到匹配结果"
+            };
+            if !message.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(message).style(theme.text(theme.muted)),
+                    inner,
+                );
+            }
+        } else {
+            let rows = results
+                .iter()
+                .map(|item| Row::new(vec![item.name.clone(), short_code(&item.code).to_owned()]));
+            let table = Table::new(
+                rows,
+                [Constraint::Percentage(55), Constraint::Percentage(45)],
+            )
+            .header(Row::new(vec!["搜索结果", "代码"]))
+            .block(block)
+            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+            let mut state = TableState::default();
+            state.select(Some(local.watch_result_focus.min(results.len() - 1)));
+            frame.render_stateful_widget(table, chunks[2], &mut state);
+            record_table_rows(
+                local,
+                chunks[2],
+                true,
+                true,
+                1,
+                state.offset(),
+                results.len(),
+                ClickAction::WatchlistRow,
+            );
+        }
+    } else {
+        let block = Block::default().title("已添加").borders(Borders::ALL);
+        let inner = block.inner(chunks[2]);
+        if snapshot.settings.watchlist.is_empty() {
+            frame.render_widget(block, chunks[2]);
+            frame.render_widget(
+                Paragraph::new("尚未添加自选股票，选择上方“添加股票”搜索添加")
+                    .style(theme.text(theme.muted)),
+                inner,
+            );
+        } else {
+            let entries = snapshot.settings.watchlist.iter().map(|item| {
+                Row::new(vec![
+                    item.name.clone(),
+                    short_code(&item.code).to_owned(),
+                    item.cost
+                        .map(|value| format!("{value:.3}"))
+                        .unwrap_or_default(),
+                ])
+            });
+            let table = Table::new(
+                entries,
+                [
+                    Constraint::Percentage(40),
+                    Constraint::Percentage(35),
+                    Constraint::Percentage(25),
+                ],
+            )
+            .header(Row::new(vec!["自选", "代码", "成本"]))
+            .block(block)
+            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+            let mut state = TableState::default();
+            if selected >= 1 {
+                state.select(Some(
+                    (selected - 1).min(snapshot.settings.watchlist.len() - 1),
+                ));
+            }
+            frame.render_stateful_widget(table, chunks[2], &mut state);
+            record_table_rows(
+                local,
+                chunks[2],
+                true,
+                true,
+                1,
+                state.offset(),
+                snapshot.settings.watchlist.len(),
+                |row| ClickAction::WatchlistRow(row + 1),
+            );
+        }
+    }
     let status = snapshot
         .settings
         .search_error
@@ -2344,81 +2764,16 @@ fn draw_watchlist(
         .or_else(|| {
             (!snapshot.settings.status.is_empty()).then_some(snapshot.settings.status.as_str())
         })
-        .unwrap_or("a/Enter 添加搜索结果  e/Enter 编辑成本  x 删除自选  s 保存");
-    frame.render_widget(Paragraph::new(status), chunks[1]);
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(chunks[2]);
-    let results = snapshot
-        .settings
-        .search_results
-        .iter()
-        .map(|item| Row::new(vec![item.name.clone(), short_code(&item.code).to_owned()]));
-    let results_table = Table::new(
-        results,
-        [Constraint::Percentage(55), Constraint::Percentage(45)],
-    )
-    .header(Row::new(vec!["搜索结果", "代码"]))
-    .block(Block::default().title("搜索结果").borders(Borders::ALL))
-    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let mut results_state = TableState::default();
-    if !snapshot.settings.search_results.is_empty()
-        && selected < snapshot.settings.search_results.len()
-    {
-        results_state.select(Some(selected));
-    }
-    frame.render_stateful_widget(results_table, panes[0], &mut results_state);
-    record_table_rows(
-        local,
-        panes[0],
-        true,
-        true,
-        1,
-        results_state.offset(),
-        snapshot.settings.search_results.len(),
-        ClickAction::WatchlistRow,
-    );
-
-    let entries = snapshot.settings.watchlist.iter().map(|item| {
-        Row::new(vec![
-            item.name.clone(),
-            short_code(&item.code).to_owned(),
-            item.cost
-                .map(|value| format!("{value:.3}"))
-                .unwrap_or_default(),
-        ])
-    });
-    let watchlist_table = Table::new(
-        entries,
-        [
-            Constraint::Percentage(40),
-            Constraint::Percentage(40),
-            Constraint::Percentage(20),
-        ],
-    )
-    .header(Row::new(vec!["自选", "代码", "成本"]))
-    .block(Block::default().title("已添加").borders(Borders::ALL))
-    .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-    let watchlist_index = selected.saturating_sub(snapshot.settings.search_results.len());
-    let mut watchlist_state = TableState::default();
-    if selected >= snapshot.settings.search_results.len() && !snapshot.settings.watchlist.is_empty()
-    {
-        watchlist_state.select(Some(
-            watchlist_index.min(snapshot.settings.watchlist.len() - 1),
-        ));
-    }
-    frame.render_stateful_widget(watchlist_table, panes[1], &mut watchlist_state);
-    let search_len = snapshot.settings.search_results.len();
-    record_table_rows(
-        local,
-        panes[1],
-        true,
-        true,
-        1,
-        watchlist_state.offset(),
-        snapshot.settings.watchlist.len(),
-        |row| ClickAction::WatchlistRow(search_len + row),
+        .unwrap_or("");
+    let status_error = snapshot.settings.search_error.is_some()
+        || editing.is_some_and(|editor| editor.error.is_some());
+    frame.render_widget(
+        Paragraph::new(status).style(theme.text(if status_error {
+            theme.warning
+        } else {
+            theme.muted
+        })),
+        chunks[3],
     );
 }
 
@@ -2503,7 +2858,7 @@ fn draw_groups(
     .header(Row::new(vec!["分组", "成员代码"]))
     .block(
         Block::default()
-            .title("分组 · n 新建 · x 删除 · Shift+↑/↓ 排序 · s 保存 · Esc 返回")
+            .title("分组 · n 新建 · x 删除 · J/K 排序 · s 保存 · Esc 返回")
             .borders(Borders::ALL),
     )
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
@@ -4017,7 +4372,7 @@ mod tests {
     }
 
     #[test]
-    fn watchlist_page_separates_search_results_and_watchlist_actions() {
+    fn watchlist_page_adds_search_results_and_confirms_deletion() {
         let snapshot = AppSnapshot {
             settings: soara_application::ui::SettingsView {
                 search_results: vec![soara_application::ui::WatchEntry {
@@ -4034,41 +4389,158 @@ mod tests {
             },
             ..Default::default()
         };
-        let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 4);
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 16);
         let mut page = Page::Watchlist;
         let mut selected = 0;
         let mut section = 0;
         let mut editing = None;
         let mut option_focus = 0;
-        let mut market = market::MarketState::default();
-        let mut constituents = market::ConstituentState::default();
-        let mut press = |key| {
-            handle_key(
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let mut press = |key: KeyCode,
+                         selected: &mut usize,
+                         editing: &mut Option<EditorBuffer>,
+                         local: &mut UiLocalState| {
+            handle_key_state(
                 key,
                 KeyModifiers::NONE,
                 &snapshot,
                 &bridge,
                 &mut page,
-                &mut selected,
+                selected,
                 &mut section,
-                &mut editing,
+                editing,
                 &mut option_focus,
-                &mut CandleViewport::default(),
-                &mut market,
-                &mut constituents,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                local,
             )
         };
-        press(KeyCode::Char('a'));
+        // 顶部“添加股票”入口进入添加模式，并清空旧搜索结果。
+        press(KeyCode::Enter, &mut selected, &mut editing, &mut local);
+        assert!(local.watch_add_mode);
+        assert!(editing.is_some());
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCommand::MutateWatchlist(WatchMutation::Add(entry))) if entry.code == "tdx:main:1:600519"
+            Ok(UiCommand::Search(query)) if query.is_empty()
         ));
-        press(KeyCode::Down);
-        press(KeyCode::Char('x'));
+        // 输入关键字并搜索。
+        editing = Some("贵州茅台".into());
+        press(KeyCode::Enter, &mut selected, &mut editing, &mut local);
+        assert!(!local.watch_add_mode || editing.is_none());
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCommand::MutateWatchlist(WatchMutation::Remove(code))) if code == "tdx:main:1:600000"
+            Ok(UiCommand::Search(query)) if query == "贵州茅台"
         ));
+        // 选择搜索结果并添加，随后退出添加模式。
+        local.watch_result_focus = 0;
+        press(KeyCode::Enter, &mut selected, &mut editing, &mut local);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::Add(entry)))
+                if entry.code == "tdx:main:1:600519"
+        ));
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::Search(query)) if query.is_empty()
+        ));
+        assert!(!local.watch_add_mode);
+        // 选中已添加列表中的股票，Delete 打开确认框，未确认前不发送删除。
+        selected = 1;
+        press(KeyCode::Delete, &mut selected, &mut editing, &mut local);
+        assert_eq!(
+            local
+                .watch_delete_confirm
+                .as_ref()
+                .map(|(code, _)| code.as_str()),
+            Some("tdx:main:1:600000")
+        );
+        assert!(commands.try_recv().is_err());
+        press(KeyCode::Esc, &mut selected, &mut editing, &mut local);
+        assert!(local.watch_delete_confirm.is_none());
+        assert!(commands.try_recv().is_err());
+        press(KeyCode::Backspace, &mut selected, &mut editing, &mut local);
+        assert!(local.watch_delete_confirm.is_some());
+        press(KeyCode::Enter, &mut selected, &mut editing, &mut local);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::MutateWatchlist(WatchMutation::Remove(code)))
+                if code == "tdx:main:1:600000"
+        ));
+        assert!(local.watch_delete_confirm.is_none());
+    }
+
+    #[test]
+    fn watchlist_page_renders_cursor_context_and_operation_help() {
+        let snapshot = AppSnapshot {
+            settings: soara_application::ui::SettingsView {
+                watchlist: vec![soara_application::ui::WatchEntry {
+                    code: "tdx:main:1:600000".into(),
+                    name: "浦发银行".into(),
+                    cost: Some(12.5),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let local = UiLocalState {
+            cost_edit_code: Some("tdx:main:1:600000".into()),
+            ..Default::default()
+        };
+        let editor = EditorBuffer {
+            text: "12.5".into(),
+            cursor: 2,
+            error: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_theme(
+                    frame,
+                    &snapshot,
+                    resolve_theme(ThemeEnvironment::default(), &snapshot),
+                    Page::Watchlist,
+                    1,
+                    0,
+                    Some(&editor),
+                    0,
+                    CandleViewport::default(),
+                    false,
+                    &mut market::MarketState::default(),
+                    &mut market::ConstituentState::default(),
+                    &local,
+                );
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        for expected in [
+            "编辑成本",
+            "浦发银行",
+            "当前成本12.500",
+            "光标2/4",
+            "新成本",
+            "←/→移动光标",
+        ] {
+            assert!(compact.contains(expected), "missing {expected}: {compact}");
+        }
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
     }
 
     #[test]
@@ -5148,6 +5620,29 @@ mod tests {
                 if key == "appearance.terminal_column_order"
                     && value == json!([2, 1, 3, 4, 9, 7, 0, 5, 6, 8])
         ));
+        // 大写 J/K 与 Shift+↑/↓ 等价，避免终端拦截 Shift+方向键。
+        handle_key_state(
+            KeyCode::Char('J'),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert_eq!(option_focus, 1);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::SetSetting { key, value })
+                if key == "appearance.terminal_column_order"
+                    && value == json!([2, 1, 3, 4, 9, 7, 0, 5, 6, 8])
+        ));
         option_focus = 1;
         handle_key_state(
             KeyCode::Char(' '),
@@ -5192,7 +5687,7 @@ mod tests {
         };
         let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
         let mut page = Page::Watchlist;
-        let mut selected = 0;
+        let mut selected = 1;
         let mut section = 0;
         let mut editing = None;
         let mut option_focus = 0;
@@ -5369,8 +5864,8 @@ mod tests {
         reordered.settings.groups.swap(0, 1);
         selected = 1;
         handle_key_state(
-            KeyCode::Up,
-            KeyModifiers::SHIFT,
+            KeyCode::Char('K'),
+            KeyModifiers::NONE,
             &reordered,
             &bridge,
             &mut page,
@@ -5408,5 +5903,76 @@ mod tests {
         );
         assert_eq!(selected, 1);
         assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn settings_update_section_exposes_check_update_action() {
+        use soara_application::ui::{SettingField, SettingsSection};
+        let mut snapshot = AppSnapshot::default();
+        snapshot.settings.sections = vec![SettingsSection {
+            id: "update".into(),
+            title: "更新".into(),
+            fields: vec![
+                SettingField {
+                    key: "update.accept_beta_updates".into(),
+                    label: "接收测试版更新".into(),
+                    help: String::new(),
+                    value: json!(false),
+                    kind: FieldKind::Bool,
+                    enabled: true,
+                },
+                SettingField {
+                    key: "update.auto_check_updates".into(),
+                    label: "自动检查并安装更新".into(),
+                    help: String::new(),
+                    value: json!(true),
+                    kind: FieldKind::Bool,
+                    enabled: true,
+                },
+            ],
+        }];
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Settings;
+        let mut selected = 2;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        assert_eq!(page_item_count(&snapshot, Page::Settings, 0), 3);
+        handle_key_state(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(commands.try_recv(), Ok(UiCommand::CheckUpdates)));
+        handle_key_state(
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(commands.try_recv(), Ok(UiCommand::CheckUpdates)));
     }
 }

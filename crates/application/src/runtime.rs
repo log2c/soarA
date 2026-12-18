@@ -450,7 +450,7 @@ impl Runtime {
             last_market: past,
             last_chart: past,
             last_hover: past,
-            next_update_at: now + Duration::from_secs(10),
+            next_update_at: now + Duration::from_secs(2),
             last_file_check: past,
             started_at: now,
             last_revision_push: now,
@@ -2759,7 +2759,8 @@ impl Runtime {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         self.next_update_at = Instant::now() + AUTO_UPDATE_INTERVAL;
-        let beta = self.config.update.accept_beta_updates;
+        let beta =
+            self.config.update.accept_beta_updates || env!("CARGO_PKG_VERSION").contains('-');
         let services = self.services.clone();
         let events = self.events.clone();
         tokio::spawn(async move {
@@ -3367,12 +3368,18 @@ impl Runtime {
                 let manual = self.update_check_manual;
                 match result {
                     Ok(Some(release)) => {
+                        let version = release.version.clone();
                         self.state.update.available = true;
-                        self.state.update.version = release.version.clone();
+                        self.state.update.version = version.clone();
                         self.state.update.notes = release.notes.clone();
                         self.update_release = Some(release);
                         self.state.visibility.update = true;
-                        if !manual {
+                        if manual {
+                            self.settings_notice(
+                                format!("发现新版本 {version}，可在“更新”页面查看或下载"),
+                                false,
+                            );
+                        } else {
                             self.download_update(false);
                         }
                     }
