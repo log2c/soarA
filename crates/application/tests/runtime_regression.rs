@@ -4477,8 +4477,8 @@ async fn manual_sync_uses_draft_credentials_and_save_keeps_remote_baseline() {
         .send_async(UiCommand::Sync(SyncChoice::Upload))
         .await
         .unwrap();
-    wait_for(&bridge, |snapshot| {
-        setting(snapshot, "sync.gist_remote_updated_at") == json!("uploaded-v3")
+    wait_for(&bridge, |_| {
+        mock.config().sync.gist_remote_updated_at == "uploaded-v3"
     })
     .await;
     assert!(

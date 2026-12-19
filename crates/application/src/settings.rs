@@ -193,7 +193,7 @@ pub(crate) fn sections_with_network_interfaces(
             }
             if style_section && let Some(object) = value.get("chart").and_then(Value::as_object) {
                 for (leaf, current) in object {
-                    if !is_style_chart_field(leaf) {
+                    if !is_style_chart_field(leaf) || is_hidden_field(leaf) {
                         continue;
                     }
                     let kind = if leaf.ends_with("color") {
@@ -469,11 +469,25 @@ fn is_hidden_field(field: &str) -> bool {
             | "floating_window_padding_px"
             | "tray_icon_path"
             | "terminal_column_order"
+            | "quote_source"
             | "timeline_chart_enabled"
             | "timeline_chart_hover_delay_ms"
+            | "timeline_chart_fixed_range_enabled"
+            | "timeline_chart_price_line_width"
+            | "timeline_chart_avg_line_width"
             | "market_breadth_enabled"
             | "group_all_position"
             | "all_group_show_ungrouped_only"
+            | "hot_sector_visible"
+            | "hot_sector_count"
+            | "hot_sector_sort_field"
+            | "hot_sector_sort_order"
+            | "hot_concept_visible"
+            | "hot_concept_count"
+            | "hot_concept_sort_field"
+            | "hot_concept_sort_order"
+            | "gist_last_sync_time"
+            | "gist_remote_updated_at"
             | "window_rect"
             | "market_breadth_window_rect"
             | "chart_window_rect"
@@ -1128,7 +1142,6 @@ mod tests {
             "appearance.terminal_page_shortcut_modifier",
             "appearance.terminal_theme",
             "chart.daily_kline_ma_periods",
-            "chart.timeline_chart_fixed_range_enabled",
             "chart.timeline_chart_candle_style",
             "chart.timeline_chart_adjustment",
             "chart.timeline_chart_price_line_color",
@@ -1144,8 +1157,25 @@ mod tests {
             "chart.timeline_chart_hover_delay_ms",
             "chart.timeline_chart_enabled",
             "chart.market_breadth_enabled",
+            "chart.timeline_chart_fixed_range_enabled",
+            "chart.timeline_chart_price_line_width",
+            "chart.timeline_chart_avg_line_width",
+            "tdx.quote_source",
+            "watch.hot_sector_visible",
+            "watch.hot_sector_count",
+            "watch.hot_sector_sort_field",
+            "watch.hot_sector_sort_order",
+            "watch.hot_concept_visible",
+            "watch.hot_concept_count",
+            "watch.hot_concept_sort_field",
+            "watch.hot_concept_sort_order",
+            "sync.gist_last_sync_time",
+            "sync.gist_remote_updated_at",
         ] {
-            assert!(!all_fields.iter().any(|field| field.key == removed));
+            assert!(
+                !all_fields.iter().any(|field| field.key == removed),
+                "{removed}"
+            );
         }
     }
 
@@ -1310,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn timeline_line_width_fields_are_bounded_numbers() {
+    fn hidden_line_width_settings_keep_validation_without_ui_fields() {
         let fields: Vec<_> = sections(&Config::default())
             .into_iter()
             .flat_map(|section| section.fields)
@@ -1319,11 +1349,7 @@ mod tests {
             "chart.timeline_chart_price_line_width",
             "chart.timeline_chart_avg_line_width",
         ] {
-            let field = fields.iter().find(|field| field.key == key).unwrap();
-            let FieldKind::Number { min, max, step } = &field.kind else {
-                panic!("{key} must be Number");
-            };
-            assert_eq!((*min, *max, *step), (0.5, 4., 0.1), "{key}");
+            assert!(!fields.iter().any(|field| field.key == key), "{key}");
         }
         let mut config = Config::default();
         assert_eq!(config.chart.timeline_chart_price_line_width, 1.);
