@@ -88,6 +88,7 @@ struct UiLocalState {
     watch_add_query: String,
     watch_result_focus: usize,
     watch_delete_confirm: Option<(String, String)>,
+    quotes_selected: usize,
     click_targets: RefCell<Vec<(Rect, ClickAction)>>,
 }
 
@@ -583,7 +584,13 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             theme = resolve_theme(theme_environment, &snapshot);
             if gained_sync_conflict && editing.is_none() && page != Page::Sync {
                 let current = page;
-                switch_page(&bridge, current, Page::Sync, &mut selected);
+                switch_page_memory(
+                    &bridge,
+                    current,
+                    Page::Sync,
+                    &mut selected,
+                    &mut local_state,
+                );
                 page = Page::Sync;
                 local_state.chart_return = None;
                 local_state.sync_confirm = None;
@@ -728,7 +735,7 @@ fn handle_key_state(
             local.chart_return = None;
             local.sync_confirm = None;
         }
-        switch_page(bridge, *page, next, selected);
+        switch_page_memory(bridge, *page, next, selected, local);
         *page = next;
         *editing = None;
         reset_watch_edit_state(local);
@@ -869,7 +876,7 @@ fn handle_key_state(
             return false;
         }
         if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
-            switch_page(bridge, *page, Page::Quotes, selected);
+            switch_page_memory(bridge, *page, Page::Quotes, selected, local);
             *page = Page::Quotes;
             return false;
         }
@@ -895,7 +902,7 @@ fn handle_key_state(
             return false;
         }
         if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
-            switch_page(bridge, Page::Constituents, Page::Market, selected);
+            switch_page_memory(bridge, Page::Constituents, Page::Market, selected, local);
             *page = Page::Market;
             *selected = 0;
             return false;
@@ -911,7 +918,13 @@ fn handle_key_state(
     let leave_chart =
         |bridge: &UiBridge, page: &mut Page, selected: &mut usize, local: &mut UiLocalState| {
             let previous = local.chart_return.take().unwrap_or(Page::Quotes);
-            switch_page(bridge, Page::Chart, previous, selected);
+            if previous == Page::Quotes {
+                // Quotes selection was saved when opening the chart.
+                switch_page(bridge, Page::Chart, previous, selected);
+                *selected = local.quotes_selected;
+            } else {
+                switch_page(bridge, Page::Chart, previous, selected);
+            }
             *page = previous;
         };
     match key {
@@ -933,13 +946,13 @@ fn handle_key_state(
         }
         KeyCode::Esc if *page != Page::Quotes => {
             let current = *page;
-            switch_page(bridge, current, Page::Quotes, selected);
+            switch_page_memory(bridge, current, Page::Quotes, selected, local);
             *page = Page::Quotes;
             false
         }
         KeyCode::Char('q') if *page != Page::Quotes => {
             let current = *page;
-            switch_page(bridge, current, Page::Quotes, selected);
+            switch_page_memory(bridge, current, Page::Quotes, selected, local);
             *page = Page::Quotes;
             false
         }
@@ -986,7 +999,7 @@ fn handle_key_state(
         KeyCode::Char('w') if *page == Page::Chart => set_period(bridge, ChartPeriod::Week),
         KeyCode::Char('m') if *page == Page::Chart => set_period(bridge, ChartPeriod::Month),
         KeyCode::Char('i') if *page == Page::Quotes => {
-            switch_page(bridge, *page, Page::Indexes, selected);
+            switch_page_memory(bridge, *page, Page::Indexes, selected, local);
             *page = Page::Indexes;
             false
         }
@@ -1404,7 +1417,7 @@ fn handle_mouse(
                 local.sync_confirm = None;
                 reset_watch_edit_state(local);
             }
-            switch_page(bridge, *page, next, selected);
+            switch_page_memory(bridge, *page, next, selected, local);
             *page = next;
             *editing = None;
             *option_focus = option_focus_for(snapshot, next, *section, *selected);
@@ -1599,6 +1612,22 @@ fn handle_mouse(
     }
 }
 
+fn switch_page_memory(
+    bridge: &UiBridge,
+    current: Page,
+    next: Page,
+    selected: &mut usize,
+    local: &mut UiLocalState,
+) {
+    if current == Page::Quotes && next != Page::Quotes {
+        local.quotes_selected = *selected;
+    }
+    switch_page(bridge, current, next, selected);
+    if next == Page::Quotes {
+        *selected = local.quotes_selected;
+    }
+}
+
 fn switch_page(bridge: &UiBridge, current: Page, next: Page, selected: &mut usize) {
     if current == next {
         return;
@@ -1698,6 +1727,7 @@ fn activate_selected(
                     period: ChartPeriod::Timeline,
                     hover: false,
                 });
+                local.quotes_selected = *selected;
                 local.chart_return = Some(Page::Quotes);
                 *page = Page::Chart;
             }
@@ -6116,5 +6146,144 @@ mod tests {
             Ok(UiCommand::ResetSettingsSection { section })
                 if section == "style"
         ));
+    }
+
+    #[test]
+    fn quotes_selection_survives_page_switches_and_chart_roundtrip() {
+        let snapshot = AppSnapshot {
+            rows: vec![
+                QuoteRow {
+                    code: "tdx:main:1:600001".into(),
+                    name: "A".into(),
+                    ..Default::default()
+                },
+                QuoteRow {
+                    code: "tdx:main:1:600002".into(),
+                    name: "B".into(),
+                    ..Default::default()
+                },
+                QuoteRow {
+                    code: "tdx:main:1:600003".into(),
+                    name: "C".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 32);
+        let mut page = Page::Quotes;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let mut press = |key: KeyCode, page: &mut Page, selected: &mut usize| {
+            handle_key_state(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                page,
+                selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                &mut local,
+            )
+        };
+        press(KeyCode::Down, &mut page, &mut selected);
+        press(KeyCode::Down, &mut page, &mut selected);
+        assert_eq!(selected, 2);
+        press(KeyCode::F(2), &mut page, &mut selected);
+        assert_eq!(page, Page::Settings);
+        press(KeyCode::F(1), &mut page, &mut selected);
+        assert_eq!(page, Page::Quotes);
+        assert_eq!(selected, 2);
+
+        press(KeyCode::Enter, &mut page, &mut selected);
+        assert_eq!(page, Page::Chart);
+        press(KeyCode::Esc, &mut page, &mut selected);
+        assert_eq!(page, Page::Quotes);
+        assert_eq!(selected, 2);
+        let mut opened = None;
+        while let Ok(command) = commands.try_recv() {
+            if let UiCommand::OpenChart { code, .. } = command {
+                opened = Some(code);
+            }
+        }
+        assert_eq!(opened.as_deref(), Some("tdx:main:1:600003"));
+    }
+
+    #[test]
+    fn market_selection_survives_page_switch() {
+        use soara_application::ui::{MarketView, RankedRow};
+        let snapshot = AppSnapshot {
+            market: MarketView {
+                sectors: vec![
+                    RankedRow {
+                        code: "tdx:main:1:600001".into(),
+                        name: "A".into(),
+                        pct: Some(2.0),
+                        ..Default::default()
+                    },
+                    RankedRow {
+                        code: "tdx:main:1:600002".into(),
+                        name: "B".into(),
+                        pct: Some(1.0),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 32);
+        let mut page = Page::Market;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        let mut press = |key: KeyCode, page: &mut Page| {
+            handle_key_state(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut option_focus,
+                &mut view,
+                &mut market_state,
+                &mut constituent_state,
+                &mut local,
+            )
+        };
+        press(KeyCode::Tab, &mut page);
+        press(KeyCode::Down, &mut page);
+        press(KeyCode::F(1), &mut page);
+        assert_eq!(page, Page::Quotes);
+        press(KeyCode::F(3), &mut page);
+        assert_eq!(page, Page::Market);
+        press(KeyCode::Enter, &mut page);
+        assert_eq!(page, Page::Chart);
+        let mut opened = None;
+        while let Ok(command) = commands.try_recv() {
+            if let UiCommand::OpenChart { code, .. } = command {
+                opened = Some(code);
+            }
+        }
+        assert_eq!(opened.as_deref(), Some("tdx:main:1:600002"));
     }
 }
