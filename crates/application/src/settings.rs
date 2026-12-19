@@ -417,6 +417,7 @@ fn is_terminal_field(field: &str) -> bool {
             | "terminal_show_grid"
             | "terminal_bold"
             | "terminal_color_enabled"
+            | "terminal_font_size"
             | "terminal_disguise_choice"
             | "terminal_page_shortcut_modifier"
             | "terminal_theme"
@@ -507,6 +508,30 @@ fn column_label(column: QuoteColumn, english: bool) -> &'static str {
     }
 }
 
+/// 判断设置键是否属于“样式”设置页面（供恢复默认与清理无效草稿使用）。
+pub(crate) fn is_style_field(key: &str) -> bool {
+    key.starts_with("appearance.") || key.strip_prefix("chart.").is_some_and(is_style_chart_field)
+}
+
+/// 将“样式”页面展示的全部设置恢复为默认值，保留其余设置不变。
+pub(crate) fn reset_style_defaults(config: &mut Config) {
+    let defaults = Config::default();
+    let style = sections_with_network_interfaces(&defaults, &[], None)
+        .into_iter()
+        .find(|section| section.id == "style");
+    if let Some(style) = style {
+        for field in style.fields {
+            if field.key.starts_with("appearance.terminal_width_") {
+                continue;
+            }
+            let _ = set_value(config, &field.key, field.value);
+        }
+    }
+    config.appearance.terminal_column_order = defaults.appearance.terminal_column_order;
+    config.appearance.terminal_column_widths = defaults.appearance.terminal_column_widths;
+    config.normalize();
+}
+
 fn choices(field: &str) -> Option<Vec<(String, String)>> {
     let options: &[(&str, &str)] = match field {
         "language" => &[
@@ -589,6 +614,7 @@ fn bounds(field: &str) -> (f64, f64, f64) {
         "hot_rank_flip_secs" => (0.5, 60., 0.1),
         "hot_sector_count" | "hot_concept_count" => (1., 30., 1.),
         "timeline_chart_price_line_width" | "timeline_chart_avg_line_width" => (0.5, 4., 0.1),
+        "terminal_font_size" => (0., 72., 1.),
         _ => (0., 1_000_000., 1.),
     }
 }
@@ -623,6 +649,9 @@ fn help(field: &str) -> &'static str {
         }
         "show_all_group" => "勾选后在首页分组末尾增加“所有”分组，显示全部对象。",
         "terminal_page_shortcut_modifier" => "设置页面切换快捷键使用的修饰键。",
+        "terminal_font_size" => {
+            "修改后立即调整当前终端标签页字号；0 表示恢复终端当前字号（macOS Terminal.app 支持，其他终端请在终端设置中调整）。"
+        }
         "terminal_theme" => "终端界面主题；自定义使用终端当前颜色设置。",
         "column_order" => "按稳定列 ID 输入 JSON 数组，调整悬浮窗列顺序。",
         "column_max_widths" => "JSON 对象的键为列 ID，值 0 表示内容自适应。",
@@ -705,6 +734,7 @@ fn label(field: &str) -> &str {
         "terminal_show_grid" => "显示网格",
         "terminal_bold" => "粗体文字",
         "terminal_color_enabled" => "启用终端颜色",
+        "terminal_font_size" => "全局字体大小（0 为终端默认）",
         "terminal_disguise_choice" => "摸鱼伪装 / 简洁模式",
         "show_other_group" => "显示“其它”分组",
         "show_all_group" => "显示“所有”分组",
@@ -793,6 +823,7 @@ fn english_label(field: &str) -> String {
         "terminal_show_grid" => "Show grid".into(),
         "terminal_bold" => "Bold text".into(),
         "terminal_color_enabled" => "Enable terminal colors".into(),
+        "terminal_font_size" => "Global font size (0 = terminal default)".into(),
         "terminal_disguise_choice" => "Disguise / simple mode".into(),
         "show_other_group" => "Show \"Other\" group".into(),
         "show_all_group" => "Show \"All\" group".into(),
@@ -823,7 +854,10 @@ fn english_help(field: &str) -> &'static str {
             "Home page disguise. Off shows quotes; press h to toggle, hold Space to peek and release to restore."
         }
         "terminal_visible_columns" => {
-            "Space/Enter toggles visibility; Shift+Up/Down reorders columns."
+            "Space/Enter toggles visibility; J/K or Shift+Up/Down reorders columns."
+        }
+        "terminal_font_size" => {
+            "0 restores the terminal's current font size; macOS Terminal.app applies changes immediately. Other terminals must be adjusted in terminal settings."
         }
         "show_other_group" => {
             "Append an \"Other\" group showing only items not assigned to any group."
@@ -961,6 +995,75 @@ mod tests {
         set_value(&mut config, "watch.show_other_group", json!(false)).unwrap();
         assert!(!config.watch.show_other_group);
         assert!(config.watch.show_all_group);
+    }
+
+    #[test]
+    fn style_font_size_field_and_reset_restore_style_defaults_only() {
+        let mut config = Config::default();
+        config.appearance.language = "zh_CN".into();
+        let fields: Vec<_> = sections(&config)
+            .into_iter()
+            .flat_map(|section| section.fields)
+            .collect();
+        let font = fields
+            .iter()
+            .find(|field| field.key == "appearance.terminal_font_size")
+            .unwrap();
+        assert_eq!(font.value, json!(0));
+        assert_eq!(
+            font.kind,
+            FieldKind::Number {
+                min: 0.,
+                max: 72.,
+                step: 1.
+            }
+        );
+
+        config.appearance.terminal_theme = "light".into();
+        config.appearance.terminal_font_size = 18;
+        config.appearance.terminal_bold = true;
+        config.appearance.terminal_visible_columns = vec![3, 9];
+        config.appearance.terminal_column_order = vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+        config.appearance.terminal_column_widths.insert(1, 30);
+        config.chart.daily_kline_days = 200;
+        config.chart.daily_kline_ma_periods = vec![60];
+        config.chart.timeline_chart_candle_style = "hollow".into();
+        config.chart.timeline_chart_price_line_color = soara_domain::Color::rgb(1, 2, 3);
+        config.refresh.poll_ms = 2000;
+        config.network.proxy_host = "proxy.local".into();
+        config.watch.show_all_group = false;
+
+        reset_style_defaults(&mut config);
+        let defaults = Config::default();
+        assert_eq!(config.appearance.language, defaults.appearance.language);
+        assert_eq!(config.appearance.terminal_theme, "dark");
+        assert_eq!(config.appearance.terminal_font_size, 0);
+        assert!(!config.appearance.terminal_bold);
+        assert_eq!(
+            config.appearance.terminal_visible_columns,
+            defaults.appearance.terminal_visible_columns
+        );
+        assert_eq!(
+            config.appearance.terminal_column_order,
+            defaults.appearance.terminal_column_order
+        );
+        assert_eq!(
+            config.appearance.terminal_column_widths,
+            defaults.appearance.terminal_column_widths
+        );
+        assert_eq!(config.chart.daily_kline_days, 60);
+        assert_eq!(config.chart.daily_kline_ma_periods, vec![5, 10, 20]);
+        assert_eq!(config.chart.timeline_chart_candle_style, "solid");
+        assert_eq!(
+            config.chart.timeline_chart_price_line_color,
+            defaults.chart.timeline_chart_price_line_color
+        );
+        assert_eq!(config.refresh.poll_ms, 2000);
+        assert_eq!(config.network.proxy_host, "proxy.local");
+        assert!(!config.watch.show_all_group);
+        assert!(is_style_field("appearance.terminal_font_size"));
+        assert!(is_style_field("chart.daily_kline_days"));
+        assert!(!is_style_field("refresh.poll_ms"));
     }
 
     #[test]

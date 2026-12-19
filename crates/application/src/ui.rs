@@ -166,6 +166,8 @@ pub struct TerminalStyle {
     pub show_grid: bool,
     pub bold: bool,
     pub color_enabled: bool,
+    #[serde(default)]
+    pub font_size: i32,
     pub disguise_mode: TerminalDisguiseMode,
     pub page_shortcut_modifier: PageShortcutModifier,
     pub theme: TerminalTheme,
@@ -179,6 +181,7 @@ impl Default for TerminalStyle {
             show_grid: false,
             bold: false,
             color_enabled: true,
+            font_size: 0,
             disguise_mode: TerminalDisguiseMode::Off,
             page_shortcut_modifier: PageShortcutModifier::default(),
             theme: TerminalTheme::Dark,
@@ -781,6 +784,7 @@ pub enum UiCommand {
     },
     CloseSettings,
     CancelSettings,
+    ResetStyleSettings,
     ProbeServers {
         extended: bool,
     },

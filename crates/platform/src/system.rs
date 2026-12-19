@@ -484,6 +484,103 @@ fn wait_for_parent(pid: u32) -> Result<()> {
     }
 }
 
+/// Apply a global terminal font size to the hosting terminal when supported.
+///
+/// Only macOS Terminal.app exposes a reliable scriptable font size for the exact
+/// tab (matched by its TTY device); other terminals control font size themselves,
+/// so the setting is persisted but this function is a no-op there.
+pub fn apply_terminal_font_size(size: i32) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::{process::Stdio, sync::OnceLock};
+        static BASELINE: OnceLock<Option<i32>> = OnceLock::new();
+        if std::env::var("TERM_PROGRAM").ok().as_deref() != Some("Apple_Terminal") {
+            return Ok(());
+        }
+        let Some(tty) = current_tty() else {
+            return Ok(());
+        };
+        if !valid_terminal_tty(&tty) {
+            return Ok(());
+        }
+        let baseline = *BASELINE.get_or_init(|| query_apple_terminal_font_size(&tty));
+        let target = if size > 0 {
+            size.clamp(4, 72)
+        } else {
+            match baseline {
+                Some(size) if size > 0 => size,
+                _ => return Ok(()),
+            }
+        };
+        let script = format!(
+            "tell application \"Terminal\"\n  repeat with w in windows\n    repeat with t in tabs of w\n      if tty of t is \"{tty}\" then\n        set font size of t to {target}\n      end if\n    end repeat\n  end repeat\nend tell"
+        );
+        let output = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| Error::io("apply terminal font size", error))?;
+        if !output.success() {
+            return Err(Error::native(
+                "apply terminal font size",
+                "Terminal.app rejected font size update",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = size;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn valid_terminal_tty(tty: &str) -> bool {
+    tty.starts_with("/dev/tty")
+        && tty.len() > "/dev/tty".len()
+        && tty
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'/')
+}
+
+#[cfg(target_os = "macos")]
+fn current_tty() -> Option<String> {
+    // SAFETY: ttyname returns either null or a valid NUL-terminated string owned
+    // by libc for the lifetime of the current thread's file descriptor table.
+    let pointer = unsafe { libc::ttyname(0) };
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: pointer is non-null and NUL-terminated per ttyname(3).
+    let value = unsafe { std::ffi::CStr::from_ptr(pointer) };
+    value.to_str().ok().map(str::to_owned)
+}
+
+#[cfg(target_os = "macos")]
+fn query_apple_terminal_font_size(tty: &str) -> Option<i32> {
+    let script = format!(
+        "tell application \"Terminal\"\n  repeat with w in windows\n    repeat with t in tabs of w\n      if tty of t is \"{tty}\" then\n        return font size of t\n      end if\n    end repeat\n  end repeat\nend tell\nreturn 0"
+    );
+    let output = Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(script)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<i32>()
+        .ok()
+}
+
 /// Open a validated external URL without invoking a shell.
 pub fn open_url_background(url: &str) -> Result<()> {
     validate_url(url)?;
@@ -612,6 +709,15 @@ mod tests {
             assert!(validate_url(invalid).is_err());
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminal_font_script_rejects_unsafe_tty_names() {
+        assert!(valid_terminal_tty("/dev/ttys004"));
+        assert!(!valid_terminal_tty("/dev/ttys004\" & do shell script \"x"));
+        assert!(!valid_terminal_tty("/dev/null"));
+        assert!(!valid_terminal_tty(""));
+    }
+
     #[cfg(unix)]
     #[test]
     fn current_executable_resolution_follows_invocation_symlink() {

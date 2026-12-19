@@ -8,6 +8,7 @@ license-file = "../../LICENSE"
 [dependencies]
 soara-application.workspace = true
 soara-domain.workspace = true
+soara-platform.workspace = true
 crossterm = "0.28"
 ratatui = "0.29"
 serde_json.workspace = true

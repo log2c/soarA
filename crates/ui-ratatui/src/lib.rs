@@ -166,6 +166,14 @@ fn is_update_action(snapshot: &AppSnapshot, section: usize, selected: usize) -> 
         .is_some_and(|section| section.id == "update" && selected == section.fields.len())
 }
 
+fn is_style_reset_action(snapshot: &AppSnapshot, section: usize, selected: usize) -> bool {
+    snapshot
+        .settings
+        .sections
+        .get(section)
+        .is_some_and(|section| section.id == "style" && selected == section.fields.len())
+}
+
 fn request_sync_action(choice: SyncChoice, bridge: &UiBridge, local: &mut UiLocalState) {
     match choice {
         SyncChoice::Upload | SyncChoice::Download => local.sync_confirm = Some(choice),
@@ -433,6 +441,18 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     let shell_prompt = disguise_prompt();
     let mut local_state = UiLocalState::default();
     let mut last_activity = Instant::now();
+    let (font_tx, font_rx) = std::sync::mpsc::channel::<i32>();
+    let _ = std::thread::Builder::new()
+        .name("terminal-font".into())
+        .spawn(move || {
+            for size in font_rx {
+                let _ = soara_platform::system::apply_terminal_font_size(size);
+            }
+        });
+    let mut applied_font_size = snapshot.terminal_style.font_size;
+    if applied_font_size > 0 {
+        let _ = font_tx.send(applied_font_size);
+    }
 
     loop {
         let now = Instant::now();
@@ -545,6 +565,10 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
             if next.terminal_style.disguise_mode != snapshot.terminal_style.disguise_mode {
                 local_state.disguise_override = None;
                 local_state.disguise_remembered = None;
+            }
+            if next.terminal_style.font_size != applied_font_size {
+                applied_font_size = next.terminal_style.font_size;
+                let _ = font_tx.send(applied_font_size);
             }
             snapshot = next;
             theme = resolve_theme(theme_environment, &snapshot);
@@ -1174,6 +1198,8 @@ fn handle_key_state(
                 request_sync_action(choice, bridge, local);
             } else if is_update_action(snapshot, *section, *selected) {
                 let _ = bridge.send(UiCommand::CheckUpdates);
+            } else if is_style_reset_action(snapshot, *section, *selected) {
+                let _ = bridge.send(UiCommand::ResetStyleSettings);
             } else if let Some(field) = snapshot
                 .settings
                 .sections
@@ -1452,7 +1478,8 @@ fn handle_mouse(
                     .and_then(|section| section.fields.get(index))
                     .is_some_and(|field| field.enabled && matches!(field.kind, FieldKind::Bool))
                     || selected_sync_action(snapshot, *section, index).is_some()
-                    || is_update_action(snapshot, *section, index);
+                    || is_update_action(snapshot, *section, index)
+                    || is_style_reset_action(snapshot, *section, index);
                 if was_selected || direct {
                     activate_selected(
                         snapshot,
@@ -1622,7 +1649,7 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
                 section.fields.len()
                     + if section.id == "sync" {
                         SYNC_ACTIONS.len()
-                    } else if section.id == "update" {
+                    } else if section.id == "update" || section.id == "style" {
                         1
                     } else {
                         0
@@ -1689,6 +1716,10 @@ fn activate_selected(
             }
             if is_update_action(snapshot, section, *selected) {
                 let _ = bridge.send(UiCommand::CheckUpdates);
+                return false;
+            }
+            if is_style_reset_action(snapshot, section, *selected) {
+                let _ = bridge.send(UiCommand::ResetStyleSettings);
                 return false;
             }
             if let Some(field) = snapshot
@@ -2202,6 +2233,7 @@ fn draw_settings(
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
     let is_sync = section.is_some_and(|section| section.id == "sync");
     let is_update = section.is_some_and(|section| section.id == "update");
+    let is_style_reset = section.is_some_and(|section| section.id == "style");
     let mut rows: Vec<Row> = fields
         .iter()
         .enumerate()
@@ -2224,6 +2256,22 @@ fn draw_settings(
             Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
         })
         .collect();
+    if is_style_reset {
+        let index = fields.len();
+        let marker = if index == selected { "›" } else { " " };
+        let state = if index == selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        rows.push(
+            Row::new(vec![
+                format!("{marker} 恢复默认"),
+                "将样式页面全部设置恢复为默认值 · Enter/Space 执行".into(),
+            ])
+            .style(state),
+        );
+    }
     if is_update {
         let index = fields.len();
         let marker = if index == selected { "›" } else { " " };
@@ -2323,6 +2371,11 @@ fn draw_settings(
     } else if is_update_action(snapshot, section_index, selected) {
         format!(
             "Enter/Space 执行 · 立即检查更新 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
+            snapshot.settings.status
+        )
+    } else if is_style_reset_action(snapshot, section_index, selected) {
+        format!(
+            "Enter/Space 执行 · 恢复样式页全部默认设置 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
             snapshot.settings.status
         )
     } else {
@@ -5974,5 +6027,76 @@ mod tests {
             &mut local,
         );
         assert!(matches!(commands.try_recv(), Ok(UiCommand::CheckUpdates)));
+    }
+
+    #[test]
+    fn settings_style_section_exposes_reset_defaults_action() {
+        use soara_application::ui::{SettingField, SettingsSection};
+        let mut snapshot = AppSnapshot::default();
+        snapshot.settings.sections = vec![SettingsSection {
+            id: "style".into(),
+            title: "样式".into(),
+            fields: vec![SettingField {
+                key: "appearance.terminal_font_size".into(),
+                label: "全局字体大小（0 为终端默认）".into(),
+                help: String::new(),
+                value: json!(16),
+                kind: FieldKind::Number {
+                    min: 0.,
+                    max: 72.,
+                    step: 1.,
+                },
+                enabled: true,
+            }],
+        }];
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
+        let mut page = Page::Settings;
+        let mut selected = 1;
+        let mut section = 0;
+        let mut editing = None;
+        let mut option_focus = 0;
+        let mut view = CandleViewport::default();
+        let mut market_state = market::MarketState::default();
+        let mut constituent_state = market::ConstituentState::default();
+        let mut local = UiLocalState::default();
+        assert_eq!(page_item_count(&snapshot, Page::Settings, 0), 2);
+        handle_key_state(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::ResetStyleSettings)
+        ));
+        handle_key_state(
+            KeyCode::Char(' '),
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut option_focus,
+            &mut view,
+            &mut market_state,
+            &mut constituent_state,
+            &mut local,
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::ResetStyleSettings)
+        ));
     }
 }

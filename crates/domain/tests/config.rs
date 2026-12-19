@@ -173,6 +173,7 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert!(!cfg.appearance.terminal_bold);
     assert!(cfg.appearance.terminal_color_enabled);
     assert_eq!(cfg.appearance.terminal_disguise_mode, "off");
+    assert_eq!(cfg.appearance.terminal_font_size, 0);
     assert_eq!(cfg.appearance.terminal_column_widths[&1], 16);
     assert_eq!(
         cfg.appearance.terminal_tone_columns,
@@ -353,6 +354,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     cfg.chart.timeline_chart_candle_style = "diagonal".into();
     cfg.chart.timeline_chart_adjustment = "Backward".into();
     cfg.appearance.terminal_disguise_mode = "UNRECOGNIZED".into();
+    cfg.appearance.terminal_font_size = 999;
     cfg.tdx.quote_source = "eastmoney".into();
     cfg.watch.hot_rank_flip_secs = 0.1;
     cfg.watch.hot_sector_count = -4;
@@ -390,6 +392,7 @@ fn normalization_covers_config_ranges_and_empty_ma_choice() {
     assert_eq!(cfg.chart.timeline_chart_candle_style, "solid");
     assert_eq!(cfg.chart.timeline_chart_adjustment, "backward");
     assert_eq!(cfg.appearance.terminal_disguise_mode, "off");
+    assert_eq!(cfg.appearance.terminal_font_size, 72);
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert_eq!(cfg.watch.hot_rank_flip_secs, 0.5);
     assert_eq!(cfg.watch.hot_sector_count, 1);

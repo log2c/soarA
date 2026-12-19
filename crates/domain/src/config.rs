@@ -371,6 +371,8 @@ pub struct AppearanceConfig {
     pub terminal_show_grid: bool,
     pub terminal_bold: bool,
     pub terminal_color_enabled: bool,
+    /// 终端全局字号（点）；0 表示跟随/恢复终端当前字号。
+    pub terminal_font_size: i32,
     /// Optional new single-choice value; `None` means migrate legacy settings.
     #[serde(default)]
     pub terminal_disguise_choice: Option<String>,
@@ -437,6 +439,7 @@ impl Default for AppearanceConfig {
             terminal_show_grid: false,
             terminal_bold: false,
             terminal_color_enabled: true,
+            terminal_font_size: 0,
             terminal_disguise_choice: Some("off".into()),
             terminal_disguise_enabled: None,
             terminal_disguise_mode: "off".into(),
@@ -491,6 +494,7 @@ impl AppearanceConfig {
         }
         .into();
         self.transparent_background_opacity = self.transparent_background_opacity.clamp(0, 100);
+        self.terminal_font_size = self.terminal_font_size.clamp(0, 72);
         self.floating_window_font_family = self.floating_window_font_family.trim().into();
         self.floating_window_font_size = self.floating_window_font_size.clamp(0, 72);
         self.floating_window_padding_px = if self.floating_window_padding_px.is_finite() {

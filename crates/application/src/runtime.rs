@@ -550,6 +550,7 @@ impl Runtime {
             show_grid: self.config.appearance.terminal_show_grid,
             bold: self.config.appearance.terminal_bold,
             color_enabled: self.config.appearance.terminal_color_enabled,
+            font_size: self.config.appearance.terminal_font_size,
             disguise_mode: match self.config.appearance.effective_terminal_disguise_choice() {
                 "off" => TerminalDisguiseMode::Off,
                 "processes" => TerminalDisguiseMode::Processes,
@@ -1107,6 +1108,14 @@ impl Runtime {
                 self.closing_settings = true;
                 self.save_settings();
                 self.finish_settings_close();
+            }
+            UiCommand::ResetStyleSettings => {
+                settings::reset_style_defaults(&mut self.draft);
+                self.invalid_settings
+                    .retain(|key, _| !settings::is_style_field(key));
+                self.draft_revision = self.draft_revision.wrapping_add(1);
+                self.settings_notice("样式设置已恢复默认值".into(), false);
+                self.schedule_settings_save();
             }
             UiCommand::CancelSettings => {
                 self.settings_session = self.settings_session.wrapping_add(1);
