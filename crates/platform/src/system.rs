@@ -33,6 +33,30 @@ pub struct UpdateRestart {
     pub working_dir: Option<PathBuf>,
 }
 
+/// Resolve the running executable to its real path, following invocation symlinks.
+///
+/// Installed `soara` commands on macOS/Linux are symlinks into the app bundle, and
+/// `current_exe()` may keep the symlink path. Updates must operate on the real
+/// executable inside the bundle rather than rejecting the invocation symlink.
+pub fn current_executable() -> Result<PathBuf> {
+    let executable =
+        std::env::current_exe().map_err(|error| Error::io("locate current executable", error))?;
+    resolve_executable_path(&executable)
+}
+
+fn resolve_executable_path(executable: &Path) -> Result<PathBuf> {
+    let resolved = executable
+        .canonicalize()
+        .map_err(|error| Error::io("resolve current executable", error))?;
+    if !resolved.is_file() {
+        return Err(Error::invalid(
+            "application executable",
+            "executable must be a regular file",
+        ));
+    }
+    Ok(resolved)
+}
+
 /// Return the installed application bundle containing an executable.
 ///
 /// On Windows this is the executable's parent directory (`SoarA/`); on
@@ -588,6 +612,22 @@ mod tests {
             assert!(validate_url(invalid).is_err());
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn current_executable_resolution_follows_invocation_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("soara-bin");
+        std::fs::write(&real, b"binary").unwrap();
+        let link = root.path().join("soara");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            resolve_executable_path(&link).unwrap(),
+            real.canonicalize().unwrap()
+        );
+        // Explicit bundle API still rejects a symlink path passed directly.
+        assert!(current_application_bundle(&link).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn self_update_cleanup_removes_stale_helpers_only() {

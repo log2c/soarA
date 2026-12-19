@@ -196,7 +196,7 @@ impl Services {
             stage: UpdateInstallStage::Preparing,
             ..Default::default()
         });
-        let executable = std::env::current_exe()
+        let executable = soara_platform::system::current_executable()
             .map_err(|error| ServiceError::new(format!("无法定位当前应用：{error}")))?;
         let target = soara_platform::system::current_application_bundle(&executable)
             .map_err(|error| ServiceError::new(error.to_string()))?;

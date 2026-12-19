@@ -87,7 +87,7 @@ fn main() -> Result<()> {
 }
 
 fn schedule_update_helper_cleanup() {
-    let Ok(executable) = std::env::current_exe() else {
+    let Ok(executable) = soara_platform::system::current_executable() else {
         return;
     };
     let _ = std::thread::Builder::new()
