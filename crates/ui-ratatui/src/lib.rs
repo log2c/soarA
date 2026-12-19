@@ -198,6 +198,7 @@ struct CandleViewport {
     start: usize,
     count: usize,
     show_mas: bool,
+    selected: Option<usize>,
 }
 
 impl Default for CandleViewport {
@@ -206,6 +207,7 @@ impl Default for CandleViewport {
             start: usize::MAX,
             count: 60,
             show_mas: false,
+            selected: None,
         }
     }
 }
@@ -228,6 +230,40 @@ impl CandleViewport {
         if self.start != usize::MAX {
             self.start = old.end.saturating_sub(self.count);
         }
+    }
+
+    fn selection(&self, total: usize) -> Option<usize> {
+        if total == 0 {
+            return None;
+        }
+        let range = self.range(total);
+        if range.is_empty() {
+            return None;
+        }
+        let current = self.selected.unwrap_or(total - 1);
+        Some(current.clamp(range.start, range.end - 1))
+    }
+
+    fn move_selection(&mut self, total: usize, delta: isize) {
+        if total == 0 {
+            return;
+        }
+        let current = self.selection(total).unwrap_or(0);
+        let next = (current as isize + delta).clamp(0, total as isize - 1) as usize;
+        self.selected = Some(next);
+        let count = self.count.max(1).min(total);
+        let mut start = self.range(total).start;
+        if next < start {
+            start = next;
+        } else if next >= start + count {
+            start = next + 1 - count;
+        }
+        let max_start = total - count;
+        self.start = if start >= max_start {
+            usize::MAX
+        } else {
+            start
+        };
     }
 }
 
@@ -568,6 +604,7 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
                     start: usize::MAX,
                     count: next.chart.style.default_count.max(5),
                     show_mas: candle_view.show_mas,
+                    selected: None,
                 };
             }
             let gained_sync_conflict =
@@ -981,12 +1018,28 @@ fn handle_key_state(
             candle_view.zoom(snapshot.chart.candles.len(), false);
             false
         }
-        KeyCode::Left if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+        KeyCode::Left
+            if *page == Page::Chart
+                && !snapshot.chart.period.is_timeline()
+                && modifiers.contains(KeyModifiers::SHIFT) =>
+        {
             pan_candles(candle_view, snapshot.chart.candles.len(), -1);
             false
         }
-        KeyCode::Right if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+        KeyCode::Right
+            if *page == Page::Chart
+                && !snapshot.chart.period.is_timeline()
+                && modifiers.contains(KeyModifiers::SHIFT) =>
+        {
             pan_candles(candle_view, snapshot.chart.candles.len(), 1);
+            false
+        }
+        KeyCode::Left if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            candle_view.move_selection(snapshot.chart.candles.len(), -1);
+            false
+        }
+        KeyCode::Right if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
+            candle_view.move_selection(snapshot.chart.candles.len(), 1);
             false
         }
         KeyCode::Char('a') if *page == Page::Chart && !snapshot.chart.period.is_timeline() => {
@@ -4361,15 +4414,15 @@ mod tests {
         let mut section = 0;
         let mut editing = None;
         let mut view = CandleViewport::default();
-        for key in [
-            KeyCode::Char('+'),
-            KeyCode::Left,
-            KeyCode::Char('-'),
-            KeyCode::Right,
+        for (key, modifiers) in [
+            (KeyCode::Char('+'), KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::SHIFT),
+            (KeyCode::Char('-'), KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::SHIFT),
         ] {
             assert!(!handle_key(
                 key,
-                KeyModifiers::NONE,
+                modifiers,
                 &snapshot,
                 &bridge,
                 &mut page,
@@ -4383,6 +4436,29 @@ mod tests {
             ));
         }
         assert_eq!(view.range(200), 140..200);
+        // 普通左右键移动选中标识，不再平移视口。
+        for (key, expected) in [
+            (KeyCode::Left, Some(198)),
+            (KeyCode::Left, Some(197)),
+            (KeyCode::Right, Some(198)),
+        ] {
+            handle_key(
+                key,
+                KeyModifiers::NONE,
+                &snapshot,
+                &bridge,
+                &mut page,
+                &mut selected,
+                &mut section,
+                &mut editing,
+                &mut 0usize,
+                &mut view,
+                &mut market::MarketState::default(),
+                &mut market::ConstituentState::default(),
+            );
+            assert_eq!(view.selected, expected);
+            assert_eq!(view.range(200), 140..200);
+        }
         assert!(commands.try_recv().is_err());
     }
 

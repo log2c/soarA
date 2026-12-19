@@ -65,19 +65,76 @@ pub(super) fn draw_chart_with_theme(
     } else {
         chart.candles.last().map(|candle| candle.close)
     };
+    let selected_index = if chart.period.is_timeline() {
+        None
+    } else {
+        candle_view.selection(chart.candles.len())
+    };
+    let selected_candle = selected_index.and_then(|index| chart.candles.get(index));
+    let display_price = if chart.period.is_timeline() {
+        last_price
+    } else {
+        selected_candle.map(|candle| candle.close).or(last_price)
+    };
     let (change, change_tone) = chart_change(snapshot, chart, last_price);
     let tone_color = match change_tone {
         Tone::Up => palette.up,
         Tone::Down => palette.down,
         _ => palette.foreground,
     };
-    let show_cost = chart.period.is_timeline() && chart.cost.is_some();
+    let show_cost = chart.cost.is_some();
     let header = Layout::horizontal([
         Constraint::Min(20),
         Constraint::Length(if show_cost { 24 } else { 0 }),
     ])
     .split(chunks[0]);
     let price_style = palette.style().fg(tone_color).add_modifier(Modifier::BOLD);
+    let second_line = if !chart.period.is_timeline()
+        && let Some(candle) = selected_candle
+    {
+        let (change_amount, pct) = candle_change(chart, selected_index.unwrap_or_default())
+            .unwrap_or((f64::NAN, f64::NAN));
+        let tone = if change_amount > 0.0 {
+            Tone::Up
+        } else if change_amount < 0.0 {
+            Tone::Down
+        } else {
+            Tone::Neutral
+        };
+        let style = palette
+            .style()
+            .fg(match tone {
+                Tone::Up => palette.up,
+                Tone::Down => palette.down,
+                _ => palette.foreground,
+            })
+            .add_modifier(Modifier::BOLD);
+        let amount_text = if change_amount.is_finite() {
+            format!("{change_amount:+.2}")
+        } else {
+            "--".into()
+        };
+        let pct_text = if pct.is_finite() {
+            format!("{pct:+.2}%")
+        } else {
+            "--".into()
+        };
+        Line::from(vec![
+            Span::styled(format!("开盘 {:.2}", candle.open), style),
+            Span::raw("  "),
+            Span::styled(format!("收盘 {:.2}", candle.close), style),
+            Span::raw("  "),
+            Span::styled(format!("涨跌额 {amount_text}"), style),
+            Span::raw("  "),
+            Span::styled(format!("涨跌幅 {pct_text}"), style),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(price_text(last_price), price_style),
+            Span::raw("  "),
+            Span::styled(format!("涨跌 {change}"), price_style),
+        ])
+    };
     let left = vec![
         Line::styled(
             format!(
@@ -88,11 +145,7 @@ pub(super) fn draw_chart_with_theme(
             ),
             theme.heading(),
         ),
-        Line::from(vec![
-            Span::styled(price_text(last_price), price_style),
-            Span::raw("  "),
-            Span::styled(format!("涨跌 {change}"), price_style),
-        ]),
+        second_line,
     ];
     frame.render_widget(Paragraph::new(left), header[0]);
     if show_cost
@@ -102,7 +155,7 @@ pub(super) fn draw_chart_with_theme(
             .filter(|width| *width > 0)
             .map(|_| header[1])
     {
-        let summary = cost_summary_lines(chart, last_price, palette);
+        let summary = cost_summary_lines(chart, display_price, palette);
         frame.render_widget(
             Paragraph::new(summary)
                 .alignment(Alignment::Right)
@@ -151,7 +204,14 @@ pub(super) fn draw_chart_with_theme(
         (ma_hint, (!timeline).then_some(ClickAction::ChartToggleMa)),
         ("+ 放大 ", Some(ClickAction::ChartZoom(true))),
         ("- 缩小 ", Some(ClickAction::ChartZoom(false))),
-        ("←/→ 平移 Esc 返回", None),
+        (
+            if timeline {
+                "Esc 返回"
+            } else {
+                "←/→ 移动标识  Shift+←/→ 平移  Esc 返回"
+            },
+            None,
+        ),
     ];
     let footer_area = chunks[2];
     let mut footer_x = footer_area.x;
@@ -272,6 +332,33 @@ fn chart_change(
         }
     }
     ("--".into(), Tone::Muted)
+}
+
+fn candle_change(chart: &ChartView, index: usize) -> Option<(f64, f64)> {
+    let candle = chart.candles.get(index)?;
+    let previous_close = candle
+        .pre_close
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .or_else(|| {
+            index
+                .checked_sub(1)
+                .and_then(|previous| chart.candles.get(previous))
+                .map(|previous| previous.close)
+                .filter(|value| value.is_finite() && *value > 0.0)
+        })
+        .unwrap_or(candle.open);
+    if !(previous_close.is_finite() && previous_close > 0.0) {
+        return None;
+    }
+    let change = candle.close - previous_close;
+    let pct = change / previous_close * 100.0;
+    (change.is_finite() && pct.is_finite()).then_some((change, pct))
+}
+
+fn timeline_cost_in_range(chart: &ChartView, bounds: (f64, f64)) -> Option<f64> {
+    chart
+        .cost
+        .filter(|cost| cost.is_finite() && *cost > 0.0 && *cost >= bounds.0 && *cost <= bounds.1)
 }
 
 pub(super) fn trade_axis_length(periods: &[ChartTradePeriod]) -> f64 {
@@ -476,6 +563,8 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
         .filter(|value| value.is_finite())
         .map(|close| vec![(0.0, close), (end_x, close)])
         .unwrap_or_default();
+    let cost_line =
+        timeline_cost_in_range(chart, (min_y, max_y)).map(|cost| vec![(0.0, cost), (end_x, cost)]);
     let last = chart.timeline.last();
     let area = legend_layout(
         frame,
@@ -513,6 +602,15 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
             .style(Style::default().fg(palette.reference))
             .data(&reference),
     );
+    if let Some(points) = cost_line.as_ref() {
+        datasets.push(
+            Dataset::default()
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(palette.cost))
+                .data(points),
+        );
+    }
     let areas =
         Layout::vertical([Constraint::Percentage(72), Constraint::Percentage(28)]).split(area);
     let y_labels = (0..=4)
@@ -528,7 +626,11 @@ fn draw_timeline(frame: &mut Frame<'_>, area: Rect, chart: &ChartView, palette: 
             .style(palette.style())
             .block(
                 Block::default()
-                    .title("价格 / 均价 / 昨收")
+                    .title(if cost_line.is_some() {
+                        "价格 / 均价 / 昨收 / 成本"
+                    } else {
+                        "价格 / 均价 / 昨收"
+                    })
                     .borders(Borders::ALL),
             )
             .x_axis(
@@ -886,7 +988,33 @@ fn draw_candles(
         .map(|candle| candle.volume)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .fold(1.0_f64, f64::max);
-    let legend = candle_legend(&averages, range.end - 1, chart.cost, palette);
+    let selected_index = candle_view.selection(chart.candles.len());
+    let selected_local = selected_index
+        .filter(|index| range.contains(index))
+        .map(|index| index - range.start);
+    let highest = visible
+        .iter()
+        .enumerate()
+        .filter(|(_, candle)| valid_candle(candle))
+        .max_by(|(_, left), (_, right)| left.high.total_cmp(&right.high))
+        .map(|(index, candle)| (index, candle.high));
+    let lowest = visible
+        .iter()
+        .enumerate()
+        .filter(|(_, candle)| valid_candle(candle))
+        .min_by(|(_, left), (_, right)| left.low.total_cmp(&right.low))
+        .map(|(index, candle)| (index, candle.low));
+    let current = selected_local
+        .and_then(|index| visible.get(index))
+        .filter(|candle| valid_candle(candle))
+        .or_else(|| visible.last().filter(|candle| valid_candle(candle)))
+        .map(|candle| candle.close);
+    let legend = candle_legend(
+        &averages,
+        selected_index.unwrap_or(range.end - 1),
+        chart.cost,
+        palette,
+    );
     let area = if legend.is_empty() {
         area
     } else {
@@ -990,10 +1118,6 @@ fn draw_candles(
                     draw_dashed_hline(context, plot, x_bounds, bounds, cost, palette.cost);
                     cost_label = Some(cost);
                 }
-                let current = visible
-                    .last()
-                    .filter(|candle| valid_candle(candle))
-                    .map(|candle| candle.close);
                 if let Some(current) = current.filter(|value| value.is_finite()) {
                     context.draw(&CanvasLine {
                         x1: x_bounds.0,
@@ -1029,6 +1153,40 @@ fn draw_candles(
                         }
                     }
                 }
+                let axis_span = x_bounds.1 - x_bounds.0;
+                let y_span = bounds.1 - bounds.0;
+                let text_offset = (9.0 / f64::from(plot.width.max(1))) * axis_span.abs();
+                let marker_style = palette.style().fg(palette.foreground);
+                if let Some((index, high)) = highest {
+                    let x = (index as f64).min(x_bounds.1 - text_offset).max(x_bounds.0);
+                    let y = (high + y_span * 0.015).min(bounds.1 - y_span * 0.01);
+                    context.print(x, y, Span::styled(format!("最高 {high:.2}"), marker_style));
+                }
+                if let Some((index, low)) = lowest {
+                    let x = (index as f64).min(x_bounds.1 - text_offset).max(x_bounds.0);
+                    let y = (low - y_span * 0.05).max(bounds.0 + y_span * 0.01);
+                    context.print(x, y, Span::styled(format!("最低 {low:.2}"), marker_style));
+                }
+                if let Some(local) = selected_local {
+                    let x = local as f64;
+                    context.draw(&CanvasLine {
+                        x1: x,
+                        y1: bounds.0,
+                        x2: x,
+                        y2: bounds.1,
+                        color: palette.foreground,
+                    });
+                    if let Some(candle) = visible.get(local).filter(|candle| valid_candle(candle)) {
+                        let half = axis_span.abs() / (visible.len().max(1) as f64) * 0.35;
+                        context.draw(&CanvasLine {
+                            x1: x - half,
+                            y1: candle.close,
+                            x2: x + half,
+                            y2: candle.close,
+                            color: palette.foreground,
+                        });
+                    }
+                }
             }),
         plot,
     );
@@ -1038,7 +1196,7 @@ fn draw_candles(
         "成交量",
         (0.0, volume_max),
         &labels,
-        true,
+        false,
         palette,
     );
     frame.render_widget(
@@ -1063,6 +1221,16 @@ fn draw_candles(
                             color,
                         });
                     }
+                }
+                if let Some(local) = selected_local {
+                    let x = local as f64;
+                    context.draw(&CanvasLine {
+                        x1: x,
+                        y1: 0.0,
+                        x2: x,
+                        y2: volume_max,
+                        color: palette.foreground,
+                    });
                 }
             }),
         volume_plot,
@@ -1613,6 +1781,186 @@ mod tests {
                 .collect();
             assert!(second.contains("涨跌"), "{period:?}: {second:?}");
             assert!(!second.contains("最新"), "{period:?}: {second:?}");
+        }
+    }
+
+    #[test]
+    fn timeline_shows_cost_line_only_when_cost_is_inside_display_range() {
+        let mut chart = ChartView::default();
+        chart.pre_close = Some(10.0);
+        chart.timeline_low = Some(9.0);
+        chart.timeline_high = Some(11.0);
+        chart.timeline = vec![TimelinePoint {
+            price: 10.0,
+            average: Some(10.0),
+            volume: 100.0,
+            ..Default::default()
+        }];
+        let (min_y, max_y) = timeline_bounds(&chart);
+        chart.cost = Some(10.5);
+        assert_eq!(timeline_cost_in_range(&chart, (min_y, max_y)), Some(10.5));
+        chart.cost = Some(20.0);
+        assert_eq!(timeline_cost_in_range(&chart, (min_y, max_y)), None);
+
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart = chart.clone();
+        snapshot.chart.cost = Some(10.5);
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .filter(|symbol| !symbol.chars().all(char::is_whitespace))
+            .collect();
+        assert!(text.contains("价格/均价/昨收/成本"), "{text}");
+
+        snapshot.chart.cost = Some(20.0);
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .filter(|symbol| !symbol.chars().all(char::is_whitespace))
+            .collect();
+        assert!(!text.contains("价格/均价/昨收/成本"), "{text}");
+    }
+
+    #[test]
+    fn candle_chart_shows_extremes_selected_info_colors_and_cost_summary() {
+        let mut snapshot = AppSnapshot::default();
+        snapshot.chart.period = ChartPeriod::Day;
+        snapshot.chart.name = "贵州茅台".into();
+        snapshot.chart.code = "tdx:main:1:600519".into();
+        snapshot.chart.cost = Some(10.0);
+        snapshot.chart.candles = vec![
+            Candle {
+                label: "2026-12-16".into(),
+                open: 10.0,
+                high: 12.0,
+                low: 9.0,
+                close: 11.0,
+                volume: 123456.0,
+                pre_close: Some(10.0),
+                ..Default::default()
+            },
+            Candle {
+                label: "2026-12-17".into(),
+                open: 11.0,
+                high: 13.0,
+                low: 10.5,
+                close: 12.5,
+                volume: 223456.0,
+                pre_close: Some(11.0),
+                ..Default::default()
+            },
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .filter(|symbol| !symbol.chars().all(char::is_whitespace))
+            .collect();
+        for expected in [
+            "最高13.00",
+            "最低9.00",
+            "开盘11.00",
+            "收盘12.50",
+            "涨跌额+1.50",
+            "涨跌幅+13.64%",
+            "持仓成本10.000",
+            "收益率+25.00%",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("223456.00"), "{text}");
+        let palette = test_palette(&snapshot.chart);
+        let open_cell = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "开")
+            .unwrap();
+        assert_eq!(open_cell.fg, palette.up);
+
+        // 切换选中标识会改变顶部开盘/收盘信息与图表绘制内容。
+        let selected_first = CandleViewport {
+            selected: Some(0),
+            ..CandleViewport::default()
+        };
+        let mut first_terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        first_terminal
+            .draw(|frame| draw_chart(frame, frame.area(), &snapshot, selected_first))
+            .unwrap();
+        let first_buffer = first_terminal.backend().buffer().clone();
+        let first_text: String = first_buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .filter(|symbol| !symbol.chars().all(char::is_whitespace))
+            .collect();
+        assert!(first_text.contains("开盘10.00"), "{first_text}");
+        assert!(first_text.contains("收盘11.00"), "{first_text}");
+        assert!(first_text.contains("涨跌额+1.00"), "{first_text}");
+        assert_ne!(first_buffer, buffer);
+    }
+
+    #[test]
+    fn volume_y_axis_labels_are_hidden_for_all_chart_periods() {
+        for period in [
+            ChartPeriod::Timeline,
+            ChartPeriod::FiveDay,
+            ChartPeriod::Day,
+            ChartPeriod::Week,
+            ChartPeriod::Month,
+        ] {
+            let mut snapshot = AppSnapshot::default();
+            snapshot.chart.period = period;
+            snapshot.chart.pre_close = Some(10.0);
+            snapshot.chart.timeline = vec![TimelinePoint {
+                timestamp: 0,
+                label: "09:30".into(),
+                price: 10.0,
+                average: Some(10.0),
+                volume: 123456.0,
+            }];
+            snapshot.chart.candles = vec![Candle {
+                timestamp: 0,
+                label: "2026-12-17".into(),
+                open: 10.0,
+                high: 11.0,
+                low: 9.0,
+                close: 10.5,
+                volume: 123456.0,
+                pre_close: Some(10.0),
+                ..Default::default()
+            }];
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            terminal
+                .draw(|frame| draw_chart(frame, frame.area(), &snapshot, CandleViewport::default()))
+                .unwrap();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(!compact.contains("123456.00"), "{period:?}: {compact}");
         }
     }
 }
