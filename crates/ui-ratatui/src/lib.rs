@@ -166,12 +166,21 @@ fn is_update_action(snapshot: &AppSnapshot, section: usize, selected: usize) -> 
         .is_some_and(|section| section.id == "update" && selected == section.fields.len())
 }
 
-fn is_style_reset_action(snapshot: &AppSnapshot, section: usize, selected: usize) -> bool {
-    snapshot
-        .settings
-        .sections
-        .get(section)
-        .is_some_and(|section| section.id == "style" && selected == section.fields.len())
+fn reset_action_section(
+    snapshot: &AppSnapshot,
+    section: usize,
+    selected: usize,
+) -> Option<&'static str> {
+    let section = snapshot.settings.sections.get(section)?;
+    if selected != section.fields.len() {
+        return None;
+    }
+    match section.id.as_str() {
+        "style" => Some("style"),
+        "list" => Some("list"),
+        "chart" => Some("chart"),
+        _ => None,
+    }
 }
 
 fn request_sync_action(choice: SyncChoice, bridge: &UiBridge, local: &mut UiLocalState) {
@@ -1198,8 +1207,10 @@ fn handle_key_state(
                 request_sync_action(choice, bridge, local);
             } else if is_update_action(snapshot, *section, *selected) {
                 let _ = bridge.send(UiCommand::CheckUpdates);
-            } else if is_style_reset_action(snapshot, *section, *selected) {
-                let _ = bridge.send(UiCommand::ResetStyleSettings);
+            } else if let Some(page) = reset_action_section(snapshot, *section, *selected) {
+                let _ = bridge.send(UiCommand::ResetSettingsSection {
+                    section: page.into(),
+                });
             } else if let Some(field) = snapshot
                 .settings
                 .sections
@@ -1479,7 +1490,7 @@ fn handle_mouse(
                     .is_some_and(|field| field.enabled && matches!(field.kind, FieldKind::Bool))
                     || selected_sync_action(snapshot, *section, index).is_some()
                     || is_update_action(snapshot, *section, index)
-                    || is_style_reset_action(snapshot, *section, index);
+                    || reset_action_section(snapshot, *section, index).is_some();
                 if was_selected || direct {
                     activate_selected(
                         snapshot,
@@ -1649,7 +1660,9 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
                 section.fields.len()
                     + if section.id == "sync" {
                         SYNC_ACTIONS.len()
-                    } else if section.id == "update" || section.id == "style" {
+                    } else if section.id == "update"
+                        || matches!(section.id.as_str(), "style" | "list" | "chart")
+                    {
                         1
                     } else {
                         0
@@ -1718,8 +1731,10 @@ fn activate_selected(
                 let _ = bridge.send(UiCommand::CheckUpdates);
                 return false;
             }
-            if is_style_reset_action(snapshot, section, *selected) {
-                let _ = bridge.send(UiCommand::ResetStyleSettings);
+            if let Some(page) = reset_action_section(snapshot, section, *selected) {
+                let _ = bridge.send(UiCommand::ResetSettingsSection {
+                    section: page.into(),
+                });
                 return false;
             }
             if let Some(field) = snapshot
@@ -2233,7 +2248,8 @@ fn draw_settings(
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
     let is_sync = section.is_some_and(|section| section.id == "sync");
     let is_update = section.is_some_and(|section| section.id == "update");
-    let is_style_reset = section.is_some_and(|section| section.id == "style");
+    let is_style_reset =
+        section.is_some_and(|section| matches!(section.id.as_str(), "style" | "list" | "chart"));
     let mut rows: Vec<Row> = fields
         .iter()
         .enumerate()
@@ -2267,7 +2283,7 @@ fn draw_settings(
         rows.push(
             Row::new(vec![
                 format!("{marker} 恢复默认"),
-                "将样式页面全部设置恢复为默认值 · Enter/Space 执行".into(),
+                "将本页全部设置恢复为默认值 · Enter/Space 执行".into(),
             ])
             .style(state),
         );
@@ -2373,9 +2389,9 @@ fn draw_settings(
             "Enter/Space 执行 · 立即检查更新 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
             snapshot.settings.status
         )
-    } else if is_style_reset_action(snapshot, section_index, selected) {
+    } else if reset_action_section(snapshot, section_index, selected).is_some() {
         format!(
-            "Enter/Space 执行 · 恢复样式页全部默认设置 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
+            "Enter/Space 执行 · 恢复本页全部默认设置 · ↑/↓ 切换项目 · Tab/Shift-Tab 切换分类 · {}",
             snapshot.settings.status
         )
     } else {
@@ -6077,7 +6093,8 @@ mod tests {
         );
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCommand::ResetStyleSettings)
+            Ok(UiCommand::ResetSettingsSection { section })
+                if section == "style"
         ));
         handle_key_state(
             KeyCode::Char(' '),
@@ -6096,7 +6113,8 @@ mod tests {
         );
         assert!(matches!(
             commands.try_recv(),
-            Ok(UiCommand::ResetStyleSettings)
+            Ok(UiCommand::ResetSettingsSection { section })
+                if section == "style"
         ));
     }
 }

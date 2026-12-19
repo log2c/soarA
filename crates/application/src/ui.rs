@@ -784,7 +784,9 @@ pub enum UiCommand {
     },
     CloseSettings,
     CancelSettings,
-    ResetStyleSettings,
+    ResetSettingsSection {
+        section: String,
+    },
     ProbeServers {
         extended: bool,
     },

@@ -16,151 +16,215 @@ pub(crate) fn sections_with_network_interfaces(
 ) -> Vec<SettingsSection> {
     let value = serde_json::to_value(config).unwrap_or_default();
     let english = crate::presentation::resolved_language(&config.appearance.language) == "en_US";
-    let definitions: &[(&str, &str)] = &[
-        ("refresh", "刷新与交易时段"),
-        ("network", "网络与代理"),
-        ("tdx", "通达信节点"),
-        ("style", "样式"),
-        ("watch", "自选与分组行为"),
-        ("sync", "GitHub Gist 同步"),
-        ("update", "更新"),
-        ("log", "日志"),
+    const SECTION_SPECS: &[(&str, &str, &[&str])] = &[
+        (
+            "refresh",
+            "行情刷新",
+            &[
+                "refresh.poll_ms",
+                "refresh.quote_snapshot_secs",
+                "refresh.timeline_chart_refresh_secs",
+                "refresh.daily_kline_refresh_secs",
+                "refresh.market_breadth_refresh_secs",
+                "refresh.hot_rank_poll_secs",
+                "refresh.debug_ignore_trading_time",
+            ],
+        ),
+        (
+            "network",
+            "网络与行情源",
+            &[
+                "network.network_interface",
+                "network.proxy_type",
+                "network.proxy_host",
+                "network.proxy_port",
+                "network.proxy_user",
+                "network.proxy_password",
+                "network.user_agent_mode",
+                "network.user_agent",
+                "tdx.main_auto_select",
+                "tdx.ex_auto_select",
+                "tdx.main_server",
+                "tdx.ex_server",
+                "tdx.main_server_pool",
+                "tdx.ex_server_pool",
+            ],
+        ),
+        (
+            "style",
+            "界面样式",
+            &[
+                "appearance.language",
+                "appearance.simple_mode_enabled",
+                "appearance.terminal_theme",
+                "appearance.terminal_color_enabled",
+                "appearance.terminal_bold",
+                "appearance.terminal_font_size",
+                "appearance.text_color",
+                "appearance.up_color",
+                "appearance.down_color",
+                "appearance.flat_color",
+                "appearance.terminal_disguise_choice",
+                "appearance.terminal_page_shortcut_modifier",
+            ],
+        ),
+        (
+            "list",
+            "列表与分组",
+            &[
+                "appearance.terminal_visible_columns",
+                "appearance.terminal_tone_columns",
+                "appearance.terminal_show_header",
+                "appearance.terminal_show_borders",
+                "appearance.terminal_show_grid",
+                "watch.show_other_group",
+                "watch.show_all_group",
+            ],
+        ),
+        (
+            "chart",
+            "图表",
+            &[
+                "chart.daily_kline_days",
+                "chart.daily_kline_ma_periods",
+                "chart.timeline_chart_candle_style",
+                "chart.timeline_chart_adjustment",
+                "chart.timeline_chart_bg_color",
+                "chart.timeline_chart_grid_color",
+                "chart.timeline_chart_price_line_color",
+                "chart.timeline_chart_avg_line_color",
+                "chart.timeline_chart_text_color",
+                "chart.timeline_chart_up_color",
+                "chart.timeline_chart_down_color",
+            ],
+        ),
+        ("sync", "Gist 同步", &["sync.gist_token", "sync.gist_id"]),
+        (
+            "update",
+            "更新",
+            &["update.accept_beta_updates", "update.auto_check_updates"],
+        ),
+        ("log", "日志", &["log.enabled", "log.level"]),
     ];
-    definitions
+    SECTION_SPECS
         .iter()
-        .map(|(id, title)| {
-            let source_id = if *id == "style" { "appearance" } else { id };
-            let style_section = *id == "style";
-            let mut fields: Vec<SettingField> = value
-                .get(source_id)
-                .and_then(Value::as_object)
-                .map(|object| {
-                    object
-                        .iter()
-                        .filter(|(leaf, _)| {
-                            leaf.as_str() != "terminal_column_widths"
-                                && !is_hidden_field(leaf)
-                                && is_terminal_field(leaf) == style_section
-                                && (source_id != "chart" || !is_style_chart_field(leaf))
-                        })
-                        .map(|(leaf, stored_current)| {
-                            let current = if leaf == "terminal_disguise_choice" {
-                                json!(config.appearance.effective_terminal_disguise_choice())
-                            } else {
-                                stored_current.clone()
-                            };
-                            let key = format!("{source_id}.{leaf}");
-                            let choices = if leaf == "network_interface" {
-                                Some(network_interface_choices(config, interfaces))
-                            } else {
-                                choices(leaf).map(|options| {
-                                    options
-                                        .into_iter()
-                                        .map(|(value, label)| {
-                                            let label = if english {
-                                                english_choice(leaf, &value, &label)
-                                            } else {
-                                                label
-                                            };
-                                            (value, label)
-                                        })
-                                        .collect()
-                                })
-                            };
-                            let kind = if leaf.ends_with("color") {
-                                FieldKind::Color
-                            } else if current.is_boolean() {
-                                FieldKind::Bool
-                            } else if leaf.ends_with("password")
-                                || leaf == "token"
-                                || leaf == "gist_token"
-                            {
-                                FieldKind::Secret
-                            } else if let Some(options) = choices {
-                                FieldKind::Choice { options }
-                            } else if leaf == "terminal_visible_columns" {
-                                let order = normalized_column_order(
-                                    &config.appearance.terminal_column_order,
-                                );
-                                FieldKind::MultiChoice {
-                                    options: order
-                                        .into_iter()
-                                        .filter_map(QuoteColumn::from_id)
-                                        .enumerate()
-                                        .map(|(index, column)| {
-                                            let value = column.id().to_string();
-                                            let label = format!(
-                                                "{}. {}",
-                                                index + 1,
-                                                column_label(column, english)
-                                            );
-                                            (value, label)
-                                        })
-                                        .collect(),
-                                }
-                            } else if leaf == "terminal_tone_columns"
-                                || leaf == "terminal_column_order"
-                            {
-                                FieldKind::MultiChoice {
-                                    options: QuoteColumn::ALL
-                                        .map(|column| {
-                                            let value = column.id().to_string();
-                                            let label = column_label(column, english);
-                                            (value, label.to_owned())
-                                        })
-                                        .to_vec(),
-                                }
-                            } else if leaf == "daily_kline_ma_periods" {
-                                FieldKind::MultiChoice {
-                                    options: [5, 10, 20, 30, 60, 120, 250]
-                                        .map(|n| (n.to_string(), format!("MA{n}")))
-                                        .to_vec(),
-                                }
-                            } else if current.is_number() {
-                                let (min, max, step) = bounds(leaf);
-                                FieldKind::Number { min, max, step }
-                            } else {
-                                FieldKind::Text
-                            };
-                            let network_selected =
-                                !config.network.network_interface.trim().is_empty();
-                            let enabled = !(leaf == "proxy_type" && network_selected)
-                                && !matches!(
-                                    leaf.as_str(),
-                                    "quote_source" | "user_id" | "token" | "remember_token"
-                                );
-                            SettingField {
-                                key,
-                                label: if english {
-                                    english_label(leaf)
+        .map(|(id, title, keys)| {
+            let mut fields = Vec::new();
+            for key in keys.iter().copied() {
+                let Some((group, leaf)) = key.split_once('.') else {
+                    continue;
+                };
+                let Some(stored_current) = value
+                    .get(group)
+                    .and_then(Value::as_object)
+                    .and_then(|object| object.get(leaf))
+                else {
+                    continue;
+                };
+                if is_hidden_field(leaf) {
+                    continue;
+                }
+                let current = if leaf == "terminal_disguise_choice" {
+                    json!(config.appearance.effective_terminal_disguise_choice())
+                } else {
+                    stored_current.clone()
+                };
+                let choices = if leaf == "network_interface" {
+                    Some(network_interface_choices(config, interfaces))
+                } else {
+                    choices(leaf).map(|options| {
+                        options
+                            .into_iter()
+                            .map(|(value, label)| {
+                                let label = if english {
+                                    english_choice(leaf, &value, &label)
                                 } else {
-                                    label(leaf).to_owned()
-                                },
-                                help: if leaf == "network_interface" {
-                                    let base = if english {
-                                        english_help(leaf)
-                                    } else {
-                                        help(leaf)
-                                    };
-                                    interface_error
-                                        .map(|error| {
-                                            format!("{base} Interface enumeration failed: {error}")
-                                        })
-                                        .unwrap_or_else(|| base.to_owned())
-                                } else if english {
-                                    english_help(leaf).to_owned()
-                                } else {
-                                    help(leaf).to_owned()
-                                },
-                                value: current.clone(),
-                                kind,
-                                enabled,
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if style_section {
+                                    label
+                                };
+                                (value, label)
+                            })
+                            .collect()
+                    })
+                };
+                let kind = if leaf.ends_with("color") {
+                    FieldKind::Color
+                } else if current.is_boolean() {
+                    FieldKind::Bool
+                } else if leaf.ends_with("password") || leaf == "token" || leaf == "gist_token" {
+                    FieldKind::Secret
+                } else if let Some(options) = choices {
+                    FieldKind::Choice { options }
+                } else if leaf == "terminal_visible_columns" {
+                    let order = normalized_column_order(&config.appearance.terminal_column_order);
+                    FieldKind::MultiChoice {
+                        options: order
+                            .into_iter()
+                            .filter_map(QuoteColumn::from_id)
+                            .enumerate()
+                            .map(|(index, column)| {
+                                let value = column.id().to_string();
+                                let label =
+                                    format!("{}. {}", index + 1, column_label(column, english));
+                                (value, label)
+                            })
+                            .collect(),
+                    }
+                } else if leaf == "terminal_tone_columns" || leaf == "terminal_column_order" {
+                    FieldKind::MultiChoice {
+                        options: QuoteColumn::ALL
+                            .map(|column| {
+                                let value = column.id().to_string();
+                                let label = column_label(column, english);
+                                (value, label.to_owned())
+                            })
+                            .to_vec(),
+                    }
+                } else if leaf == "daily_kline_ma_periods" {
+                    FieldKind::MultiChoice {
+                        options: [5, 10, 20, 30, 60, 120, 250]
+                            .map(|n| (n.to_string(), format!("MA{n}")))
+                            .to_vec(),
+                    }
+                } else if current.is_number() {
+                    let (min, max, step) = bounds(leaf);
+                    FieldKind::Number { min, max, step }
+                } else {
+                    FieldKind::Text
+                };
+                let network_selected = !config.network.network_interface.trim().is_empty();
+                let enabled = !(leaf == "proxy_type" && network_selected)
+                    && !matches!(
+                        leaf,
+                        "quote_source" | "user_id" | "token" | "remember_token"
+                    );
+                let help = if leaf == "network_interface" {
+                    let base = if english {
+                        english_help(leaf)
+                    } else {
+                        help(leaf)
+                    };
+                    interface_error
+                        .map(|error| format!("{base} Interface enumeration failed: {error}"))
+                        .unwrap_or_else(|| base.to_owned())
+                } else if english {
+                    english_help(leaf).to_owned()
+                } else {
+                    help(leaf).to_owned()
+                };
+                fields.push(SettingField {
+                    key: (*key).to_owned(),
+                    label: if english {
+                        english_label(leaf)
+                    } else {
+                        label(leaf).to_owned()
+                    },
+                    help,
+                    value: current,
+                    kind,
+                    enabled,
+                });
+            }
+            if *id == "list" {
                 let widths = &config.appearance.terminal_column_widths;
                 for column in QuoteColumn::ALL {
                     let id = column.id();
@@ -191,65 +255,12 @@ pub(crate) fn sections_with_network_interfaces(
                     });
                 }
             }
-            if style_section && let Some(object) = value.get("chart").and_then(Value::as_object) {
-                for (leaf, current) in object {
-                    if !is_style_chart_field(leaf) || is_hidden_field(leaf) {
-                        continue;
-                    }
-                    let kind = if leaf.ends_with("color") {
-                        FieldKind::Color
-                    } else if current.is_boolean() {
-                        FieldKind::Bool
-                    } else if let Some(options) = choices(leaf) {
-                        FieldKind::Choice {
-                            options: options
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    let label = if english {
-                                        english_choice(leaf, &value, &label)
-                                    } else {
-                                        label
-                                    };
-                                    (value, label)
-                                })
-                                .collect(),
-                        }
-                    } else if leaf == "daily_kline_ma_periods" {
-                        FieldKind::MultiChoice {
-                            options: [5, 10, 20, 30, 60, 120, 250]
-                                .map(|n| (n.to_string(), format!("MA{n}")))
-                                .to_vec(),
-                        }
-                    } else if current.is_number() {
-                        let (min, max, step) = bounds(leaf);
-                        FieldKind::Number { min, max, step }
-                    } else {
-                        FieldKind::Text
-                    };
-                    fields.push(SettingField {
-                        key: format!("chart.{leaf}"),
-                        label: if english {
-                            english_label(leaf)
-                        } else {
-                            label(leaf).to_owned()
-                        },
-                        help: if english {
-                            english_help(leaf).to_owned()
-                        } else {
-                            help(leaf).to_owned()
-                        },
-                        value: current.clone(),
-                        kind,
-                        enabled: true,
-                    });
-                }
-            }
             SettingsSection {
-                id: id.to_string(),
+                id: (*id).to_string(),
                 title: if english {
                     english_section(id).to_owned()
                 } else {
-                    title.to_string()
+                    (*title).to_string()
                 },
                 fields,
             }
@@ -380,50 +391,6 @@ fn default_terminal_width(column: QuoteColumn) -> i32 {
     }
 }
 
-fn is_style_chart_field(field: &str) -> bool {
-    matches!(
-        field,
-        "daily_kline_days"
-            | "daily_kline_ma_periods"
-            | "timeline_chart_fixed_range_enabled"
-            | "timeline_chart_candle_style"
-            | "timeline_chart_adjustment"
-            | "timeline_chart_bg_color"
-            | "timeline_chart_grid_color"
-            | "timeline_chart_price_line_color"
-            | "timeline_chart_avg_line_color"
-            | "timeline_chart_price_line_width"
-            | "timeline_chart_avg_line_width"
-            | "timeline_chart_text_color"
-            | "timeline_chart_up_color"
-            | "timeline_chart_down_color"
-    )
-}
-
-fn is_terminal_field(field: &str) -> bool {
-    matches!(
-        field,
-        "language"
-            | "simple_mode_enabled"
-            | "text_color"
-            | "up_color"
-            | "down_color"
-            | "flat_color"
-            | "terminal_visible_columns"
-            | "terminal_column_widths"
-            | "terminal_tone_columns"
-            | "terminal_show_header"
-            | "terminal_show_borders"
-            | "terminal_show_grid"
-            | "terminal_bold"
-            | "terminal_color_enabled"
-            | "terminal_font_size"
-            | "terminal_disguise_choice"
-            | "terminal_page_shortcut_modifier"
-            | "terminal_theme"
-    )
-}
-
 fn is_hidden_field(field: &str) -> bool {
     matches!(
         field,
@@ -522,27 +489,46 @@ fn column_label(column: QuoteColumn, english: bool) -> &'static str {
     }
 }
 
-/// 判断设置键是否属于“样式”设置页面（供恢复默认与清理无效草稿使用）。
-pub(crate) fn is_style_field(key: &str) -> bool {
-    key.starts_with("appearance.") || key.strip_prefix("chart.").is_some_and(is_style_chart_field)
+/// 判断设置键是否属于可恢复默认的视觉设置页面。
+pub(crate) fn is_reset_section_field(key: &str, section: &str) -> bool {
+    if !matches!(section, "style" | "list" | "chart") {
+        return false;
+    }
+    let defaults = Config::default();
+    sections_with_network_interfaces(&defaults, &[], None)
+        .into_iter()
+        .find(|item| item.id == section)
+        .is_some_and(|section| {
+            section.fields.iter().any(|field| {
+                field.key == key
+                    || (section.id == "list"
+                        && key.starts_with("appearance.terminal_width_")
+                        && field.key.starts_with("appearance.terminal_width_"))
+            })
+        })
 }
 
-/// 将“样式”页面展示的全部设置恢复为默认值，保留其余设置不变。
-pub(crate) fn reset_style_defaults(config: &mut Config) {
+/// 将指定视觉设置页面展示的设置恢复为默认值，保留其余设置不变。
+pub(crate) fn reset_section_defaults(config: &mut Config, section: &str) {
+    if !matches!(section, "style" | "list" | "chart") {
+        return;
+    }
     let defaults = Config::default();
     let style = sections_with_network_interfaces(&defaults, &[], None)
         .into_iter()
-        .find(|section| section.id == "style");
-    if let Some(style) = style {
-        for field in style.fields {
+        .find(|item| item.id == section);
+    if let Some(section) = style {
+        for field in section.fields {
             if field.key.starts_with("appearance.terminal_width_") {
                 continue;
             }
             let _ = set_value(config, &field.key, field.value);
         }
     }
-    config.appearance.terminal_column_order = defaults.appearance.terminal_column_order;
-    config.appearance.terminal_column_widths = defaults.appearance.terminal_column_widths;
+    if section == "list" {
+        config.appearance.terminal_column_order = defaults.appearance.terminal_column_order;
+        config.appearance.terminal_column_widths = defaults.appearance.terminal_column_widths;
+    }
     config.normalize();
 }
 
@@ -809,14 +795,12 @@ fn label(field: &str) -> &str {
 
 fn english_section(id: &str) -> &str {
     match id {
-        "refresh" => "Refresh and trading hours",
-        "network" => "Network and proxy",
-        "tdx" => "TDX servers",
-        "style" => "Style",
-        "chart" => "Timeline and candles",
-        "interaction" => "Interaction and shortcuts",
-        "watch" => "Watchlist and groups",
-        "sync" => "GitHub Gist sync",
+        "refresh" => "Market & refresh",
+        "network" => "Network & data source",
+        "style" => "Interface & style",
+        "list" => "List & groups",
+        "chart" => "Charts",
+        "sync" => "Gist sync",
         "update" => "Updates",
         "log" => "Logging",
         _ => id,
@@ -1047,12 +1031,17 @@ mod tests {
         config.network.proxy_host = "proxy.local".into();
         config.watch.show_all_group = false;
 
-        reset_style_defaults(&mut config);
         let defaults = Config::default();
+        reset_section_defaults(&mut config, "style");
         assert_eq!(config.appearance.language, defaults.appearance.language);
         assert_eq!(config.appearance.terminal_theme, "dark");
         assert_eq!(config.appearance.terminal_font_size, 0);
         assert!(!config.appearance.terminal_bold);
+        // 只重置当前页面：列表与分组、图表和其他设置保持不变。
+        assert_eq!(config.appearance.terminal_visible_columns, vec![3, 9]);
+        assert_eq!(config.chart.daily_kline_days, 200);
+
+        reset_section_defaults(&mut config, "list");
         assert_eq!(
             config.appearance.terminal_visible_columns,
             defaults.appearance.terminal_visible_columns
@@ -1065,6 +1054,10 @@ mod tests {
             config.appearance.terminal_column_widths,
             defaults.appearance.terminal_column_widths
         );
+        assert_eq!(config.chart.daily_kline_days, 200);
+        assert!(config.watch.show_all_group);
+
+        reset_section_defaults(&mut config, "chart");
         assert_eq!(config.chart.daily_kline_days, 60);
         assert_eq!(config.chart.daily_kline_ma_periods, vec![5, 10, 20]);
         assert_eq!(config.chart.timeline_chart_candle_style, "solid");
@@ -1074,10 +1067,16 @@ mod tests {
         );
         assert_eq!(config.refresh.poll_ms, 2000);
         assert_eq!(config.network.proxy_host, "proxy.local");
-        assert!(!config.watch.show_all_group);
-        assert!(is_style_field("appearance.terminal_font_size"));
-        assert!(is_style_field("chart.daily_kline_days"));
-        assert!(!is_style_field("refresh.poll_ms"));
+        assert!(is_reset_section_field(
+            "appearance.terminal_font_size",
+            "style"
+        ));
+        assert!(is_reset_section_field("chart.daily_kline_days", "chart"));
+        assert!(is_reset_section_field(
+            "appearance.terminal_visible_columns",
+            "list"
+        ));
+        assert!(!is_reset_section_field("refresh.poll_ms", "style"));
     }
 
     #[test]
@@ -1108,47 +1107,88 @@ mod tests {
     }
 
     #[test]
-    fn style_settings_are_grouped_and_chart_visual_fields_move_without_key_changes() {
+    fn settings_are_grouped_into_clear_sections_with_expected_fields() {
         let mut config = Config::default();
         config.appearance.language = "zh_CN".into();
         let sections = sections(&config);
-        assert!(!sections.iter().any(|section| section.id == "appearance"));
-        assert!(!sections.iter().any(|section| section.id == "interaction"));
-        let style = sections
-            .iter()
-            .find(|section| section.id == "style")
-            .unwrap();
-        assert_eq!(style.title, "样式");
-        assert!(style.fields.iter().all(|field| {
-            field.key.starts_with("appearance.") || field.key.starts_with("chart.")
-        }));
-        assert!(style.fields.iter().any(|field| {
-            field.key == "appearance.terminal_disguise_choice"
-                && matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|(value, _)| value.as_str()).collect::<Vec<_>>() == vec!["off", "blank", "processes", "simple"])
-        }));
-        assert!(!style.fields.iter().any(|field| {
-            field.key == "appearance.terminal_disguise_enabled"
-                || field.key == "appearance.terminal_disguise_mode"
-        }));
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| (section.id.as_str(), section.title.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("refresh", "行情刷新"),
+                ("network", "网络与行情源"),
+                ("style", "界面样式"),
+                ("list", "列表与分组"),
+                ("chart", "图表"),
+                ("sync", "Gist 同步"),
+                ("update", "更新"),
+                ("log", "日志"),
+            ]
+        );
+        assert!(!sections.iter().any(|section| section.id == "appearance"
+            || section.id == "interaction"
+            || section.id == "watch"));
+        let field_keys = |id: &str| -> Vec<&str> {
+            sections
+                .iter()
+                .find(|section| section.id == id)
+                .unwrap()
+                .fields
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect()
+        };
+        let style = field_keys("style");
+        assert!(style.iter().all(|key| key.starts_with("appearance.")));
         for key in [
             "appearance.language",
-            "appearance.terminal_visible_columns",
-            "appearance.terminal_show_header",
-            "appearance.terminal_show_borders",
-            "appearance.terminal_show_grid",
-            "appearance.terminal_bold",
-            "appearance.terminal_color_enabled",
+            "appearance.terminal_theme",
+            "appearance.terminal_font_size",
             "appearance.terminal_disguise_choice",
             "appearance.terminal_page_shortcut_modifier",
-            "appearance.terminal_theme",
+        ] {
+            assert!(style.contains(&key), "{key}");
+        }
+        assert!(!style.contains(&"chart.daily_kline_days"));
+        assert!(!style.contains(&"appearance.terminal_visible_columns"));
+        let list = field_keys("list");
+        for key in [
+            "appearance.terminal_visible_columns",
+            "appearance.terminal_tone_columns",
+            "appearance.terminal_show_header",
+            "appearance.terminal_width_1",
+            "watch.show_other_group",
+            "watch.show_all_group",
+        ] {
+            assert!(list.contains(&key), "{key}");
+        }
+        let chart = field_keys("chart");
+        for key in [
             "chart.daily_kline_ma_periods",
             "chart.timeline_chart_candle_style",
             "chart.timeline_chart_adjustment",
             "chart.timeline_chart_price_line_color",
         ] {
-            assert!(style.fields.iter().any(|field| field.key == key), "{key}");
+            assert!(chart.contains(&key), "{key}");
         }
-        assert!(!sections.iter().any(|section| section.id == "chart"));
+        let network = field_keys("network");
+        for key in ["network.user_agent_mode", "tdx.main_server_pool"] {
+            assert!(network.contains(&key), "{key}");
+        }
+        assert!(
+            sections
+                .iter()
+                .find(|section| section.id == "style")
+                .unwrap()
+                .fields
+                .iter()
+                .any(|field| {
+                    field.key == "appearance.terminal_disguise_choice"
+                        && matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|(value, _)| value.as_str()).collect::<Vec<_>>() == vec!["off", "blank", "processes", "simple"])
+                })
+        );
         let all_fields: Vec<_> = sections
             .iter()
             .flat_map(|section| &section.fields)

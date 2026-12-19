@@ -5468,13 +5468,14 @@ async fn removing_watchlist_item_also_removes_it_from_groups_on_disk() {
 }
 
 #[tokio::test]
-async fn reset_style_settings_command_restores_only_style_defaults() {
+async fn reset_settings_section_command_restores_only_current_page_defaults() {
     let mock = Mock::new();
     {
         let mut config = mock.0.disk.lock().unwrap().config.clone();
         config.appearance.terminal_theme = "light".into();
         config.appearance.terminal_font_size = 18;
         config.appearance.terminal_bold = true;
+        config.appearance.terminal_visible_columns = vec![3, 9];
         config.chart.daily_kline_days = 200;
         config.refresh.poll_ms = 2000;
         config.watch.show_all_group = false;
@@ -5482,7 +5483,9 @@ async fn reset_style_settings_command_restores_only_style_defaults() {
     }
     let (bridge, task) = ready(&mock, true).await;
     bridge
-        .send_async(UiCommand::ResetStyleSettings)
+        .send_async(UiCommand::ResetSettingsSection {
+            section: "style".into(),
+        })
         .await
         .unwrap();
     wait_for(&bridge, |snapshot| {
@@ -5490,12 +5493,40 @@ async fn reset_style_settings_command_restores_only_style_defaults() {
             && mock.config().appearance.terminal_theme == "dark"
             && mock.config().appearance.terminal_font_size == 0
             && !mock.config().appearance.terminal_bold
-            && mock.config().chart.daily_kline_days == 60
     })
     .await;
     let saved = mock.config();
+    assert_eq!(saved.appearance.terminal_visible_columns, vec![3, 9]);
+    assert_eq!(saved.chart.daily_kline_days, 200);
     assert_eq!(saved.refresh.poll_ms, 2000);
     assert!(!saved.watch.show_all_group);
+
+    bridge
+        .send_async(UiCommand::ResetSettingsSection {
+            section: "chart".into(),
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty && mock.config().chart.daily_kline_days == 60
+    })
+    .await;
+    assert_eq!(mock.config().refresh.poll_ms, 2000);
+    assert!(!mock.config().watch.show_all_group);
+
+    bridge
+        .send_async(UiCommand::ResetSettingsSection {
+            section: "list".into(),
+        })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| {
+        !snapshot.settings.dirty
+            && mock.config().appearance.terminal_visible_columns == vec![1, 2, 3, 4, 9, 7]
+            && mock.config().watch.show_all_group
+    })
+    .await;
+    assert_eq!(mock.config().refresh.poll_ms, 2000);
     stop(bridge, task).await;
 }
 

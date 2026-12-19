@@ -1109,13 +1109,15 @@ impl Runtime {
                 self.save_settings();
                 self.finish_settings_close();
             }
-            UiCommand::ResetStyleSettings => {
-                settings::reset_style_defaults(&mut self.draft);
-                self.invalid_settings
-                    .retain(|key, _| !settings::is_style_field(key));
-                self.draft_revision = self.draft_revision.wrapping_add(1);
-                self.settings_notice("样式设置已恢复默认值".into(), false);
-                self.schedule_settings_save();
+            UiCommand::ResetSettingsSection { section } => {
+                if matches!(section.as_str(), "style" | "list" | "chart") {
+                    settings::reset_section_defaults(&mut self.draft, &section);
+                    self.invalid_settings
+                        .retain(|key, _| !settings::is_reset_section_field(key, &section));
+                    self.draft_revision = self.draft_revision.wrapping_add(1);
+                    self.settings_notice("设置已恢复默认值".into(), false);
+                    self.schedule_settings_save();
+                }
             }
             UiCommand::CancelSettings => {
                 self.settings_session = self.settings_session.wrapping_add(1);
