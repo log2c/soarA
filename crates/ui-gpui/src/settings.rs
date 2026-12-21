@@ -648,6 +648,7 @@ impl AppView {
                                 Button::new("about-import-legacy")
                                     .label("选择旧版 data.yaml 并导入…")
                                     .small()
+                                    .disabled(self.legacy_import_picker_pending)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choose_legacy_import_file(cx);
                                     })),

@@ -98,6 +98,7 @@ struct AppView {
     /// 点击测速后、应用快照更新前的本地回显，避免按钮看上去了无反应。
     probe_notice: Option<String>,
     confirm_watch_delete: Option<String>,
+    legacy_import_picker_pending: bool,
     alert_settings: settings::AlertSettingsState,
     inputs: BTreeMap<String, Entity<InputState>>,
     settings_input_baselines: BTreeMap<String, String>,
@@ -229,6 +230,7 @@ impl AppView {
             last_settings_notice,
             probe_notice: None,
             confirm_watch_delete: None,
+            legacy_import_picker_pending: false,
             alert_settings: settings::AlertSettingsState::default(),
             inputs: BTreeMap::new(),
             settings_input_baselines: BTreeMap::new(),
@@ -469,7 +471,12 @@ impl AppView {
         components::send(&self.bridge, command);
     }
 
-    fn choose_legacy_import_file(&self, cx: &mut Context<Self>) {
+    fn choose_legacy_import_file(&mut self, cx: &mut Context<Self>) {
+        if self.legacy_import_picker_pending {
+            return;
+        }
+        self.legacy_import_picker_pending = true;
+        cx.notify();
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -477,20 +484,25 @@ impl AppView {
             prompt: Some("选择旧版 data.yaml 文件".into()),
         });
         cx.spawn(async move |this, cx| {
-            match response.await {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.update(cx, |this, _| {
+            let response = response.await;
+            this.update(cx, |this, cx| {
+                this.legacy_import_picker_pending = false;
+                match response {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
                             this.command(UiCommand::ImportLegacyWatchlist {
                                 path: path.to_string_lossy().into_owned(),
                             });
-                        })?;
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => tracing::warn!(%error, "legacy import file picker failed"),
+                    Err(error) => {
+                        tracing::warn!(%error, "legacy import file picker response channel closed")
                     }
                 }
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "legacy import file picker failed"),
-                Err(error) => tracing::warn!(%error, "legacy import file picker was cancelled"),
-            }
+                cx.notify();
+            })?;
             Ok::<_, anyhow::Error>(())
         })
         .detach_and_log_err(cx);
