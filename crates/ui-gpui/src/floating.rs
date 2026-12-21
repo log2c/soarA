@@ -44,6 +44,15 @@ pub(crate) fn floating_pointer_left(
     hovered && visible && !dragging && !pressed && !inside
 }
 
+pub(crate) const FLOATING_OPACITY_TRANSITION: Duration = Duration::from_millis(180);
+
+pub(crate) fn floating_opacity_transition(from: f32, to: f32, elapsed: Duration) -> f32 {
+    let progress =
+        (elapsed.as_secs_f32() / FLOATING_OPACITY_TRANSITION.as_secs_f32()).clamp(0., 1.);
+    let eased = progress * progress * (3. - 2. * progress);
+    from + (to - from) * eased
+}
+
 pub(crate) fn effective_floating_opacity(style: &FloatingStyle, reading: bool) -> f32 {
     if reading {
         1.0
@@ -246,8 +255,7 @@ impl AppView {
                     this.reading = false;
                     crate::windows::sync_floating_opacity(
                         window,
-                        &this.snapshot.floating_style,
-                        false,
+                        this.floating_opacity(std::time::Instant::now()),
                     );
                     this.close_preview();
                     this.command(UiCommand::CloseChart { hover: false });
@@ -268,8 +276,7 @@ impl AppView {
                     this.reading = false;
                     crate::windows::sync_floating_opacity(
                         window,
-                        &this.snapshot.floating_style,
-                        false,
+                        this.floating_opacity(std::time::Instant::now()),
                     );
                     this.hover_code = None;
                     cx.notify();
@@ -291,8 +298,7 @@ impl AppView {
                     this.reading = false;
                     crate::windows::sync_floating_opacity(
                         window,
-                        &this.snapshot.floating_style,
-                        false,
+                        this.floating_opacity(std::time::Instant::now()),
                     );
                     cx.notify();
                 }),
@@ -322,8 +328,7 @@ impl AppView {
                 }
                 crate::windows::sync_floating_opacity(
                     window,
-                    &this.snapshot.floating_style,
-                    this.reading,
+                    this.floating_opacity(std::time::Instant::now()),
                 );
                 cx.notify();
             }))
@@ -572,7 +577,8 @@ mod tests {
     use super::{
         effective_floating_foreground, effective_floating_opacity, floating_background,
         floating_breadth_geometry, floating_cell_color, floating_column_widths,
-        floating_pointer_entered, floating_pointer_left, floating_reading_active,
+        floating_opacity_transition, floating_pointer_entered, floating_pointer_left,
+        floating_reading_active,
     };
     use soara_application::ui::{FloatingStyle, Tone};
     use std::time::Duration;
@@ -693,6 +699,27 @@ mod tests {
                 style.foreground
             );
         }
+    }
+
+    #[test]
+    fn reading_opacity_transition_eases_both_fade_directions_and_finishes_at_target() {
+        assert_eq!(floating_opacity_transition(0.5, 1.0, Duration::ZERO), 0.5);
+        assert_eq!(
+            floating_opacity_transition(0.5, 1.0, Duration::from_millis(90)),
+            0.75
+        );
+        assert_eq!(
+            floating_opacity_transition(0.5, 1.0, Duration::from_millis(180)),
+            1.0
+        );
+        assert_eq!(
+            floating_opacity_transition(1.0, 0.5, Duration::from_millis(90)),
+            0.75
+        );
+        assert_eq!(
+            floating_opacity_transition(1.0, 0.5, Duration::from_millis(240)),
+            0.5
+        );
     }
 
     #[test]

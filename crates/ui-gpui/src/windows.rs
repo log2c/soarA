@@ -451,9 +451,9 @@ impl UiRuntime {
                 .and_then(WeakEntity::upgrade)
             {
                 let snapshot = self.snapshot.clone();
-                let reading = view.update(cx, |view, cx| {
+                let opacity = view.update(cx, |view, cx| {
                     view.set_snapshot(snapshot, cx);
-                    view.reading
+                    view.floating_opacity(Instant::now())
                 });
                 if !self.privacy.effectively_masked.get()
                     && let Some(handle) = self.slots[index].handle
@@ -461,7 +461,7 @@ impl UiRuntime {
                     let thread = self.thread.clone();
                     let snapshot = self.snapshot.clone();
                     let _ = handle.update(cx, |_, window, _| {
-                        apply_native(window, kind, &snapshot, reading, thread.as_ref())
+                        apply_native(window, kind, &snapshot, opacity, thread.as_ref())
                     });
                 }
             } else if !self.privacy.masked.get()
@@ -546,9 +546,9 @@ impl UiRuntime {
                                     activate_new && !matches!(kind, WindowKind::Floating | WindowKind::HoverChart),
                                 );
                                 let thread = this.thread.as_ref();
-                                let reading = view.read(cx).reading;
+                                let opacity = view.read(cx).floating_opacity(Instant::now());
                                 let _ = handle.update(cx, |_, window, cx| {
-                                    apply_native(window, kind, &this.snapshot, reading, thread);
+                                    apply_native(window, kind, &this.snapshot, opacity, thread);
                                     apply_initial_placement(
                                         window,
                                         initial_display,
@@ -737,7 +737,7 @@ impl UiRuntime {
             .unwrap_or((passthrough, true));
         // Entity updates happen outside the native-window closure: no re-entry
         // through render/native.apply, and no second physical-key poll.
-        let reading = view.update(cx, |view, cx| {
+        let opacity = view.update(cx, |view, cx| {
             let previous = view.reading;
             view.floating_passthrough = passthrough.0;
             // A fast exit can miss `on_hover(false)` entirely (layered windows,
@@ -771,10 +771,10 @@ impl UiRuntime {
             if previous != view.reading || left || entered {
                 cx.notify();
             }
-            view.reading
+            view.floating_opacity(Instant::now())
         });
         let _ = handle.update(cx, |_, window, _| {
-            sync_floating_opacity(window, style, reading);
+            sync_floating_opacity(window, opacity);
         });
     }
 }
@@ -1380,12 +1380,11 @@ fn clamp_bounds(mut bounds: Bounds<Pixels>, available: Bounds<Pixels>) -> Bounds
 
 /// Narrow alpha synchronization used by input callbacks and the runtime tick.
 /// Never applies decorations, constraints, sizing or GPUI root background.
-pub(crate) fn sync_floating_opacity(window: &mut Window, style: &FloatingStyle, reading: bool) {
+pub(crate) fn sync_floating_opacity(window: &mut Window, opacity: f32) {
     if let Ok(thread) = MainThread::new()
         && let Ok(raw) = HasWindowHandle::window_handle(window)
         && let Ok(native) = NativeWindow::from_handle(raw, &thread)
-        && let Err(error) =
-            native.set_opacity(crate::floating::effective_floating_opacity(style, reading))
+        && let Err(error) = native.set_opacity(opacity)
     {
         tracing::debug!(%error, "floating opacity unavailable");
     }
@@ -1395,10 +1394,10 @@ fn apply_native(
     window: &mut Window,
     kind: WindowKind,
     snapshot: &AppSnapshot,
-    reading: bool,
+    opacity: f32,
     thread: Option<&MainThread>,
 ) {
-    apply_native_settings(window, kind, snapshot, reading, thread);
+    apply_native_settings(window, kind, snapshot, opacity, thread);
     // titlebar: None still creates a titled NSWindow; hide its native controls
     // after style updates, including when native handle setup returned early.
     #[cfg(target_os = "macos")]
@@ -1447,7 +1446,7 @@ fn apply_native_settings(
     window: &mut Window,
     kind: WindowKind,
     snapshot: &AppSnapshot,
-    reading: bool,
+    opacity: f32,
     thread: Option<&MainThread>,
 ) {
     let Some(thread) = thread else {
@@ -1461,8 +1460,7 @@ fn apply_native_settings(
     };
     let mut options = native_window_options(kind, snapshot);
     if kind == WindowKind::Floating {
-        options.opacity =
-            crate::floating::effective_floating_opacity(&snapshot.floating_style, reading);
+        options.opacity = opacity;
     }
     if let Err(error) = native_window.apply(&options) {
         tracing::warn!(%error, ?kind, "native window settings failed");

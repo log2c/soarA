@@ -79,6 +79,9 @@ struct AppView {
     floating_passthrough: bool,
     reading_at: Instant,
     reading: bool,
+    opacity_from: f32,
+    opacity_to: f32,
+    opacity_transition_started: Option<Instant>,
     hover_control: bool,
     floating_widths: BTreeMap<usize, f32>,
     floating_size: Size<Pixels>,
@@ -195,6 +198,7 @@ impl AppView {
             })
         });
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
+        let initial_opacity = snapshot.floating_style.opacity.clamp(0., 1.);
         let selected_section = "refresh";
         let view = Self {
             kind,
@@ -209,6 +213,9 @@ impl AppView {
             floating_passthrough,
             reading_at: Instant::now(),
             reading: false,
+            opacity_from: initial_opacity,
+            opacity_to: initial_opacity,
+            opacity_transition_started: None,
             hover_control: false,
             floating_widths: BTreeMap::new(),
             floating_size: size(px(1.), px(1.)),
@@ -270,7 +277,9 @@ impl AppView {
                         this.hover_tick();
                     }
                     if this.kind == WindowKind::Floating
-                        && (previous_reading != this.reading || !this.flashes.is_empty())
+                        && (previous_reading != this.reading
+                            || this.opacity_transition_active(Instant::now())
+                            || !this.flashes.is_empty())
                     {
                         this.flashes
                             .retain(|_, at| at.elapsed() < std::time::Duration::from_millis(800));
@@ -552,7 +561,7 @@ impl AppView {
     }
 
     fn reading_tick(&mut self) {
-        self.reading = self.kind == WindowKind::Floating
+        let reading = self.kind == WindowKind::Floating
             && self.snapshot.visibility.floating
             && floating::floating_reading_active(
                 &self.snapshot.floating_style,
@@ -561,6 +570,35 @@ impl AppView {
                 self.dragging || self.press.is_some(),
                 self.reading_at.elapsed(),
             );
+        self.set_reading(reading);
+    }
+
+    fn set_reading(&mut self, reading: bool) {
+        self.reading = reading;
+        let now = Instant::now();
+        let target = floating::effective_floating_opacity(&self.snapshot.floating_style, reading);
+        if (target - self.opacity_to).abs() > f32::EPSILON {
+            self.opacity_from = self.floating_opacity(now);
+            self.opacity_to = target;
+            self.opacity_transition_started = Some(now);
+        }
+    }
+
+    pub(crate) fn floating_opacity(&self, now: Instant) -> f32 {
+        self.opacity_transition_started
+            .map_or(self.opacity_to, |started| {
+                floating::floating_opacity_transition(
+                    self.opacity_from,
+                    self.opacity_to,
+                    now.saturating_duration_since(started),
+                )
+            })
+    }
+
+    fn opacity_transition_active(&self, now: Instant) -> bool {
+        self.opacity_transition_started.is_some_and(|started| {
+            now.saturating_duration_since(started) < floating::FLOATING_OPACITY_TRANSITION
+        })
     }
 
     fn floating_preview_hover(&mut self, code: &str, hovered: bool) {
