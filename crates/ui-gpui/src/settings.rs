@@ -93,6 +93,23 @@ fn floating_column_width_settings(
         .collect()
 }
 
+fn column_width_input(key: &str) -> Option<(&'static str, &str)> {
+    key.strip_prefix("column-width:")
+        .map(|column| ("appearance.column_widths", column))
+        .or_else(|| {
+            key.strip_prefix("column-max:")
+                .map(|column| ("appearance.column_max_widths", column))
+        })
+}
+
+fn column_width_value(text: &str) -> Result<i32, String> {
+    text.trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|width| *width >= 0)
+        .ok_or_else(|| "列宽需要非负整数，0 表示自适应".into())
+}
+
 fn is_pseudo_group(group: &GroupView) -> bool {
     group.is_all || group.is_other
 }
@@ -1222,22 +1239,16 @@ impl AppView {
                 code: code.into(),
                 cost: cost_value(&text)?,
             }));
-        } else if let Some(column) = key.strip_prefix("column-max:") {
-            let width = text
-                .trim()
-                .parse::<i32>()
-                .map_err(|_| "最大宽度需要非负整数")?;
-            if width < 0 {
-                return Err("最大宽度需要非负整数".into());
-            }
+        } else if let Some((key, column)) = column_width_input(key) {
+            let width = column_width_value(&text)?;
             let mut widths = self
-                .settings_value("appearance.column_max_widths")
+                .settings_value(key)
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
             widths.insert(column.into(), json!(width));
             self.command(UiCommand::SetSetting {
-                key: "appearance.column_max_widths".into(),
+                key: key.into(),
                 value: Value::Object(widths),
             });
         } else if key.starts_with("group-name:") {
@@ -1275,12 +1286,8 @@ impl AppView {
     }
     fn flush_settings_inputs(&mut self, scope: InputScope, cx: &mut Context<Self>) -> bool {
         let mut commands = Vec::new();
-        let mut widths = self
-            .settings_value("appearance.column_max_widths")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let mut widths_changed = false;
+        let mut widths: std::collections::BTreeMap<&str, serde_json::Map<String, Value>> =
+            std::collections::BTreeMap::new();
         let mut groups = self.snapshot.settings.groups.clone();
         let mut groups_changed = false;
         for (key, input) in &self.inputs {
@@ -1309,16 +1316,17 @@ impl AppView {
                             cost: cost_value(&text)?,
                         }));
                     }
-                } else if let Some(column) = key.strip_prefix("column-max:") {
-                    let width = text
-                        .trim()
-                        .parse::<i32>()
-                        .map_err(|_| "最大宽度需要非负整数")?;
-                    if width < 0 {
-                        return Err("最大宽度需要非负整数".into());
-                    }
-                    widths.insert(column.into(), json!(width));
-                    widths_changed = true;
+                } else if let Some((key, column)) = column_width_input(key) {
+                    let width = column_width_value(&text)?;
+                    widths
+                        .entry(key)
+                        .or_insert_with(|| {
+                            self.settings_value(key)
+                                .and_then(Value::as_object)
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                        .insert(column.into(), json!(width));
                 } else if key.starts_with("group-name:") {
                     groups_changed |= apply_group_rename(&mut groups, key, &text)?;
                 } else if let Some(field) = self
@@ -1347,10 +1355,10 @@ impl AppView {
                 return false;
             }
         }
-        if widths_changed {
+        for (key, values) in widths {
             commands.push(UiCommand::SetSetting {
-                key: "appearance.column_max_widths".into(),
-                value: Value::Object(widths),
+                key: key.into(),
+                value: Value::Object(values),
             });
         }
         if groups_changed {
@@ -1445,13 +1453,21 @@ impl AppView {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let fixed_widths = self
+            .settings_value("appearance.column_widths")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let fixed_widths = floating_column_width_settings(&order, &fixed_widths);
         let width_settings = floating_column_width_settings(&order, &widths);
-        let mut body = div().v_flex().gap_2().py_3().child(
+        let mut body =
             div()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .child("每列分别设置显示状态、顺序和最大宽度；最大宽度 0 表示按内容自适应。"),
-        );
+                .v_flex()
+                .gap_2()
+                .py_3()
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    "每列可设置列宽和最大宽度（像素）；0 按内容自适应，最大宽度 0 表示不限制。",
+                ));
         for (position, (id, width)) in width_settings.iter().copied().enumerate() {
             let title = COLUMN_TITLES[id as usize];
             let key = id.to_string();
@@ -1472,6 +1488,14 @@ impl AppView {
             let width = width.to_string();
             let input =
                 self.settings_bound_input(&format!("column-max:{id}"), &width, false, window, cx);
+            let fixed_width = fixed_widths[position].1.to_string();
+            let fixed_input = self.settings_bound_input(
+                &format!("column-width:{id}"),
+                &fixed_width,
+                false,
+                window,
+                cx,
+            );
             let bridge = self.bridge.clone();
             body = body.child(
                 div()
@@ -1519,9 +1543,17 @@ impl AppView {
                         )
                         .disabled(position + 1 == order.len()),
                     )
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("列宽"))
+                    .child(
+                        div().w(px(72.)).child(
+                            Input::new(&fixed_input)
+                                .accessibility_id(SharedString::from(format!("column-width-{id}")))
+                                .small(),
+                        ),
+                    )
                     .child(div().text_xs().text_color(rgb(MUTED)).child("最大宽度"))
                     .child(
-                        div().w(px(90.)).child(
+                        div().w(px(72.)).child(
                             Input::new(&input)
                                 .accessibility_id(SharedString::from(format!("column-max-{id}")))
                                 .small(),
@@ -3229,9 +3261,8 @@ fn input_validation_error(
     if key.starts_with("cost:") {
         return cost_value(text).err();
     }
-    if key.starts_with("column-max:") {
-        return (!text.trim().parse::<i32>().is_ok_and(|width| width >= 0))
-            .then(|| "最大宽度需要非负整数".into());
+    if column_width_input(key).is_some() {
+        return column_width_value(text).err();
     }
     if key.starts_with("group-name:") {
         return apply_group_rename(&mut groups.to_vec(), key, text).err();
@@ -3294,10 +3325,29 @@ fn color_text(value: &Value) -> String {
 #[cfg(test)]
 mod group_tests {
     use super::{
-        apply_group_rename, floating_column_width_settings, is_pseudo_group, is_reserved_group_name,
+        apply_group_rename, column_width_input, column_width_value, floating_column_width_settings,
+        is_pseudo_group, is_reserved_group_name,
     };
     use serde_json::{Map, json};
     use soara_application::ui::GroupView;
+
+    #[test]
+    fn fixed_and_maximum_width_edits_target_separate_existing_maps() {
+        assert_eq!(
+            column_width_input("column-width:2"),
+            Some(("appearance.column_widths", "2"))
+        );
+        assert_eq!(
+            column_width_input("column-max:2"),
+            Some(("appearance.column_max_widths", "2"))
+        );
+        assert_eq!(column_width_input("cost:2"), None);
+        assert_eq!(column_width_value("0"), Ok(0));
+        assert_eq!(column_width_value(" 120 "), Ok(120));
+        for text in ["-1", "NaN", "10.5", ""] {
+            assert!(column_width_value(text).is_err());
+        }
+    }
 
     #[test]
     fn floating_width_settings_cover_each_column_with_content_adaptive_defaults() {

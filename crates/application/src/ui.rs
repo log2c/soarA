@@ -55,6 +55,9 @@ pub struct ColumnView {
     pub id: usize,
     pub title: String,
     pub visible: bool,
+    /// Fixed floating column width in logical pixels; zero uses measured content.
+    #[serde(default)]
+    pub width: f32,
     pub max_width: f32,
     #[serde(default)]
     pub tone_enabled: bool,

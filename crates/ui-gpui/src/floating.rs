@@ -94,6 +94,19 @@ fn floating_cell_color(style: &FloatingStyle, reading: bool, tone: Tone) -> u32 
     }
 }
 
+fn floating_column_width(measured: f32, configured: f32, maximum: f32) -> f32 {
+    let width = if configured > 0. {
+        configured
+    } else {
+        measured
+    };
+    if maximum > 0. {
+        width.min(maximum)
+    } else {
+        width
+    }
+}
+
 fn floating_column_widths(widths: &[f32], minimum_total: f32) -> Vec<f32> {
     let mut widths = widths.to_vec();
     let total = widths.iter().sum::<f32>();
@@ -178,7 +191,7 @@ impl AppView {
                 } else {
                     0.
                 };
-                let width = snapshot
+                snapshot
                     .rows
                     .iter()
                     .filter_map(|row| row.cells.get(column.id))
@@ -190,12 +203,7 @@ impl AppView {
                             * style.font_size
                             + 14.
                     })
-                    .fold(header.max(26.), f32::max);
-                if column.max_width > 0. {
-                    width.min(column.max_width)
-                } else {
-                    width
-                }
+                    .fold(header.max(26.), f32::max)
             })
             .collect::<Vec<_>>();
         for (column, width) in columns.iter().zip(measured_widths) {
@@ -206,9 +214,19 @@ impl AppView {
         }
         let natural_widths = columns
             .iter()
-            .map(|column| self.floating_widths.get(&column.id).copied().unwrap_or(72.))
+            .map(|column| {
+                floating_column_width(
+                    self.floating_widths.get(&column.id).copied().unwrap_or(72.),
+                    column.width,
+                    column.max_width,
+                )
+            })
             .collect::<Vec<_>>();
-        let column_widths = floating_column_widths(&natural_widths, 200.);
+        let column_widths = floating_column_widths(&natural_widths, 200.)
+            .into_iter()
+            .zip(&columns)
+            .map(|(width, column)| floating_column_width(width, column.width, column.max_width))
+            .collect::<Vec<_>>();
         let total_width = column_widths.iter().sum::<f32>().max(200.);
         let height = style.padding * 2.
             + snapshot.rows.len() as f32 * style.row_height
@@ -572,12 +590,21 @@ impl AppView {
 mod tests {
     use super::{
         effective_floating_foreground, effective_floating_opacity, floating_background,
-        floating_breadth_geometry, floating_cell_color, floating_column_widths,
-        floating_opacity_transition, floating_pointer_entered, floating_pointer_left,
-        floating_reading_active,
+        floating_breadth_geometry, floating_cell_color, floating_column_width,
+        floating_column_widths, floating_opacity_transition, floating_pointer_entered,
+        floating_pointer_left, floating_reading_active,
     };
     use soara_application::ui::{FloatingStyle, Tone};
     use std::time::Duration;
+
+    #[test]
+    fn fixed_width_and_new_maximum_override_cached_and_minimum_layout_widths() {
+        assert_eq!(floating_column_width(120., 0., 0.), 120.);
+        assert_eq!(floating_column_width(120., 80., 0.), 80.);
+        assert_eq!(floating_column_width(120., 80., 60.), 60.);
+        assert_eq!(floating_column_width(200., 0., 40.), 40.);
+        assert_eq!(floating_column_width(200., 40., 0.), 40.);
+    }
 
     #[test]
     fn narrow_floating_columns_expand_last_column_to_fill_minimum_width() {

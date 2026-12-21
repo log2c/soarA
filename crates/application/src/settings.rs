@@ -72,6 +72,7 @@ const GPUI_UI_GROUPS: &[(&str, &[&str])] = &[
         &[
             "appearance.visible_columns",
             "appearance.column_order",
+            "appearance.column_widths",
             "appearance.column_max_widths",
         ],
     ),
