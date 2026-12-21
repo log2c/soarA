@@ -83,7 +83,6 @@ const GPUI_UI_GROUPS: &[(&str, &[&str])] = &[
             "interaction.hover_reading_enabled",
             "interaction.hover_reading_delay_secs",
             "interaction.hover_reading_ui_mode",
-            "interaction.hover_reading_transparent_background_enabled",
             "interaction.mouse_passthrough_enabled",
             "interaction.mouse_passthrough_activation_key",
             "interaction.global_right_click_close",
@@ -1565,6 +1564,7 @@ mod tests {
             assert!(keys.contains(&key), "{key}");
         }
         assert!(!keys.contains(&"chart.market_breadth_enabled"));
+        assert!(!keys.contains(&"interaction.hover_reading_transparent_background_enabled"));
         for terminal_key in [
             "appearance.terminal_theme",
             "appearance.terminal_font_size",

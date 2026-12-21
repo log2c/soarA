@@ -66,16 +66,12 @@ fn floating_background(style: &FloatingStyle, reading: bool) -> u32 {
         return style.background;
     }
     let theme = if style.reading_dark {
-        0x12151fef
+        0x12151fff
     } else {
-        0xf6f8fcee
+        0xf6f8fcff
     };
-    if style.reading_transparent {
-        // Use reading-theme RGB without raising or multiplying the user's alpha.
-        (theme & 0xffffff00) | (style.background & 0xff)
-    } else {
-        theme
-    }
+    // Reading enhancement always becomes fully opaque, including the panel fill.
+    theme
 }
 
 fn effective_floating_foreground(style: &FloatingStyle, reading: bool) -> u32 {
@@ -740,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn transparent_reading_uses_theme_rgb_and_exact_configured_alpha() {
+    fn reading_enhancement_uses_an_opaque_theme_without_changing_configured_background() {
         for alpha in [0_u32, 1, 102, 254, 255] {
             for reading_dark in [false, true] {
                 let style = FloatingStyle {
@@ -750,7 +746,7 @@ mod tests {
                     ..FloatingStyle::default()
                 };
                 let background = floating_background(&style, true);
-                assert_eq!(background & 0xff, alpha);
+                assert_eq!(background & 0xff, 255);
                 assert_eq!(
                     background >> 8,
                     if reading_dark { 0x12151f } else { 0xf6f8fc }
@@ -767,9 +763,9 @@ mod tests {
             reading_transparent: false,
             ..FloatingStyle::default()
         };
-        assert_eq!(floating_background(&style, true), 0x12151fef);
+        assert_eq!(floating_background(&style, true), 0x12151fff);
         style.reading_dark = false;
-        assert_eq!(floating_background(&style, true), 0xf6f8fcee);
+        assert_eq!(floating_background(&style, true), 0xf6f8fcff);
     }
 
     #[test]
