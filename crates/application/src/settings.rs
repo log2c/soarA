@@ -103,7 +103,6 @@ const GPUI_UI_GROUPS: &[(&str, &[&str])] = &[
             "chart.timeline_chart_enabled",
             "chart.timeline_chart_hover_delay_ms",
             "chart.timeline_chart_fixed_range_enabled",
-            "chart.market_breadth_enabled",
             "chart.timeline_chart_price_line_width",
             "chart.timeline_chart_avg_line_width",
         ],
@@ -1562,10 +1561,10 @@ mod tests {
             "interaction.privacy_hotkey",
             "watch.show_other_group",
             "chart.timeline_chart_hover_delay_ms",
-            "chart.market_breadth_enabled",
         ] {
             assert!(keys.contains(&key), "{key}");
         }
+        assert!(!keys.contains(&"chart.market_breadth_enabled"));
         for terminal_key in [
             "appearance.terminal_theme",
             "appearance.terminal_font_size",
@@ -1617,8 +1616,8 @@ mod tests {
             defaults.interaction.hover_reading_delay_secs
         );
         assert!(config.watch.show_all_group);
-        assert!(config.chart.market_breadth_enabled);
-        // Terminal-only and non-UI settings are untouched by GPUI reset.
+        assert!(!config.chart.market_breadth_enabled);
+        // Removed, terminal-only and non-UI settings are untouched by GPUI reset.
         assert_eq!(config.appearance.terminal_theme, "light");
         assert_eq!(config.chart.daily_kline_days, 200);
     }
