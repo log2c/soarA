@@ -245,8 +245,22 @@ fn ui_section(
     surface: SettingsSurface,
 ) -> SettingsSection {
     let (title, groups) = match surface {
-        SettingsSurface::Ratatui => ("Ratatui", RATATUI_UI_GROUPS),
-        SettingsSurface::GpuiKit => ("GPUI", GPUI_UI_GROUPS),
+        SettingsSurface::Ratatui => (
+            if english {
+                "Terminal style"
+            } else {
+                "终端样式"
+            },
+            RATATUI_UI_GROUPS,
+        ),
+        SettingsSurface::GpuiKit => (
+            if english {
+                "Floating window style"
+            } else {
+                "悬浮窗样式"
+            },
+            GPUI_UI_GROUPS,
+        ),
     };
     let mut fields = Vec::new();
     for (category, keys) in groups {
@@ -1416,7 +1430,7 @@ mod tests {
             [
                 ("refresh", "行情刷新"),
                 ("network", "网络与行情源"),
-                ("ui", "Ratatui"),
+                ("ui", "终端样式"),
                 ("chart", "图表"),
                 ("sync", "Gist 同步"),
                 ("update", "更新"),
@@ -1533,7 +1547,7 @@ mod tests {
                 .iter()
                 .find(|section| section.id == "ui")
                 .map(|section| section.title.as_str()),
-            Some("GPUI")
+            Some("悬浮窗样式")
         );
         let ui = sections.iter().find(|section| section.id == "ui").unwrap();
         let keys: Vec<&str> = ui.fields.iter().map(|field| field.key.as_str()).collect();
