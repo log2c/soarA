@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -19,7 +19,36 @@ pub const UPDATE_STAGING_ARGUMENT: &str = "--update-staging";
 pub const UPDATE_TARGET_ARGUMENT: &str = "--update-target";
 pub const UPDATE_PARENT_PID_ARGUMENT: &str = "--update-parent-pid";
 pub const UPDATE_WORKING_DIR_ARGUMENT: &str = "--update-working-dir";
+pub const UPDATE_LAUNCH_MODE_ARGUMENT: &str = "--update-launch-mode";
 pub const UPDATE_LAUNCH_ARGUMENTS_MARKER: &str = "--update-launch-args";
+/// Set only on a fresh Windows Ratatui console child, before its UI starts.
+pub const UPDATE_CONSOLE_ENV: &str = "SOARA_UPDATE_NEW_CONSOLE";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateLaunchMode {
+    Ratatui,
+    GpuiKit,
+}
+
+impl UpdateLaunchMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ratatui => "ratatui",
+            Self::GpuiKit => "gpui-kit",
+        }
+    }
+
+    pub fn parse(value: &OsStr) -> Result<Self> {
+        match value.to_str() {
+            Some("ratatui") => Ok(Self::Ratatui),
+            Some("gpui-kit") => Ok(Self::GpuiKit),
+            _ => Err(Error::invalid(
+                "update launch mode",
+                "expected ratatui or gpui-kit",
+            )),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct UpdateRestart {
@@ -28,6 +57,7 @@ pub struct UpdateRestart {
     pub target_bundle: PathBuf,
     pub parent_pid: u32,
     pub launch_args: Vec<OsString>,
+    pub launch_mode: UpdateLaunchMode,
     /// Original application working directory. The helper runs from the
     /// target's parent directory so Windows can rename the target directory.
     pub working_dir: Option<PathBuf>,
@@ -159,7 +189,11 @@ pub fn prepare_update_restart(
     staged_bundle: impl AsRef<Path>,
     target_bundle: impl AsRef<Path>,
     launch_args: &[OsString],
+    launch_mode: UpdateLaunchMode,
 ) -> Result<UpdateRestart> {
+    // Fail while the original UI can still explain an unsupported/headless
+    // restart. The downloaded archive is never removed by this preparation.
+    validate_update_launch_mode(launch_mode)?;
     let executable = executable.as_ref();
     let source_metadata = std::fs::symlink_metadata(executable)
         .map_err(|error| Error::io("read update helper source", error))?;
@@ -192,6 +226,7 @@ pub fn prepare_update_restart(
         target_bundle,
         parent_pid: std::process::id(),
         launch_args: launch_args.to_vec(),
+        launch_mode,
         working_dir: std::env::current_dir().ok(),
     })
 }
@@ -215,7 +250,9 @@ pub fn spawn_update_restart(request: &UpdateRestart) -> Result<Child> {
         .arg(UPDATE_TARGET_ARGUMENT)
         .arg(&request.target_bundle)
         .arg(UPDATE_PARENT_PID_ARGUMENT)
-        .arg(request.parent_pid.to_string());
+        .arg(request.parent_pid.to_string())
+        .arg(UPDATE_LAUNCH_MODE_ARGUMENT)
+        .arg(request.launch_mode.as_str());
     if let Some(working_dir) = &request.working_dir {
         command.arg(UPDATE_WORKING_DIR_ARGUMENT).arg(working_dir);
     }
@@ -232,6 +269,7 @@ pub fn spawn_update_restart(request: &UpdateRestart) -> Result<Child> {
 
 impl UpdateRestart {
     fn validate(&self) -> Result<()> {
+        validate_update_launch_mode(self.launch_mode)?;
         require_absolute_file(&self.helper_path, "update helper")?;
         require_absolute_directory(&self.staged_bundle, "staged bundle")?;
         require_absolute_path(&self.target_bundle, "target bundle")?;
@@ -320,13 +358,116 @@ pub struct UpdateApplyRequest {
     pub target_bundle: PathBuf,
     pub parent_pid: u32,
     pub launch_args: Vec<OsString>,
+    pub launch_mode: UpdateLaunchMode,
     pub working_dir: Option<PathBuf>,
+}
+
+fn validate_update_launch_mode(mode: UpdateLaunchMode) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if mode == UpdateLaunchMode::Ratatui {
+        linux::terminal_launcher()?;
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    if mode == UpdateLaunchMode::Ratatui {
+        return Err(Error::unsupported(
+            "interactive terminal restart; reopen the retained installation manually",
+        ));
+    }
+    let _ = mode;
+    Ok(())
+}
+
+/// Launch both an updated bundle and a restored installation using the same
+/// UI-specific terminal/desktop handoff. No shell command is assembled here.
+pub fn launch_application_bundle(
+    bundle: impl AsRef<Path>,
+    launch_args: &[OsString],
+    working_dir: Option<&Path>,
+    mode: UpdateLaunchMode,
+) -> Result<Child> {
+    let executable = application_bundle_executable(bundle)?;
+    #[cfg(target_os = "linux")]
+    let mut command = if mode == UpdateLaunchMode::Ratatui {
+        linux::terminal_launcher()?.command(&executable, launch_args)
+    } else {
+        let mut command = Command::new(&executable);
+        command.args(launch_args);
+        command
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut command = {
+        let mut command = Command::new(&executable);
+        command.args(launch_args);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove(UPDATE_CONSOLE_ENV);
+    if let Some(directory) = working_dir.filter(|path| path.is_dir()) {
+        command.current_dir(directory);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, DETACHED_PROCESS};
+        if mode == UpdateLaunchMode::Ratatui {
+            // CREATE_NEW_CONSOLE alone leaves Rust's explicitly redirected
+            // standard handles pointing at NUL. Startup reopens CONIN$/CONOUT$.
+            command
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .env(UPDATE_CONSOLE_ENV, "1");
+        } else {
+            command.creation_flags(DETACHED_PROCESS);
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| Error::io("launch updated application", error))?;
+    #[cfg(target_os = "macos")]
+    let confirmation = confirm_macos_launcher_started(&mut child);
+    #[cfg(any(windows, target_os = "linux"))]
+    let confirmation = if mode == UpdateLaunchMode::Ratatui {
+        confirm_launcher_started(&mut child, "terminal launcher")
+    } else {
+        Ok(())
+    };
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let confirmation = validate_update_launch_mode(mode);
+    if let Err(error) = confirmation {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+/// Rebind the fresh Windows console child's standard handles before any
+/// terminal library caches them. Called only by the Ratatui application entry.
+#[cfg(windows)]
+pub fn reopen_update_console() -> Result<()> {
+    windows::reopen_console_stdio()
 }
 
 /// Apply a staged bundle after the old process exits, then launch the new
 /// executable with the original arguments. Replacement is rollback-safe: the
 /// old bundle is restored if either rename or launch fails.
 pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
+    apply_update_with_launcher(request, |bundle| {
+        launch_application_bundle(
+            bundle,
+            &request.launch_args,
+            request.working_dir.as_deref(),
+            request.launch_mode,
+        )
+    })
+}
+
+fn apply_update_with_launcher(
+    request: &UpdateApplyRequest,
+    launch: impl FnOnce(&Path) -> Result<Child>,
+) -> Result<Child> {
     let staged = require_absolute_directory(&request.staged_bundle, "staged bundle")?;
     let target = require_absolute_path(&request.target_bundle, "target bundle")?;
     if staged == target {
@@ -386,56 +527,30 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
         return Err(Error::io("install staged application bundle", error));
     }
 
-    let executable = {
-        #[cfg(windows)]
-        {
-            windows::bundle_executable(&target)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            macos::bundle_executable(&target)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            linux::bundle_executable(&target)
-        }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        {
-            let _ = &target;
-            return Err(Error::unsupported("application bundle updates"));
-        }
-    };
-    let mut launch_command = Command::new(&executable);
-    launch_command
-        .args(&request.launch_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(working_dir) = request.working_dir.as_ref().filter(|path| path.is_dir()) {
-        launch_command.current_dir(working_dir);
-    }
-    let launch = launch_command.spawn();
-    #[allow(unused_mut)] // Mutable only for the macOS launcher handoff check.
-    let mut child = match launch {
+    let child = match launch(&target) {
         Ok(child) => child,
         Err(error) => {
-            let _ = std::fs::rename(&target, &staged);
-            if had_target {
-                let _ = std::fs::rename(&backup, &target);
+            // Keep the staged installation for diagnosis/manual retry, and put
+            // the old installation back before the helper tries to reopen it.
+            let restore = (|| {
+                std::fs::rename(&target, &staged)?;
+                if had_target {
+                    std::fs::rename(&backup, &target)?;
+                }
+                std::io::Result::Ok(())
+            })();
+            if let Err(restore_error) = restore {
+                return Err(Error::native(
+                    "restore application after failed launch",
+                    format!(
+                        "{error}; rollback failed: {restore_error}; backup: {}",
+                        backup.display()
+                    ),
+                ));
             }
-            return Err(Error::io("launch updated application", error));
+            return Err(error);
         }
     };
-    #[cfg(target_os = "macos")]
-    if let Err(error) = confirm_macos_launcher_started(&mut child) {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::rename(&target, &staged);
-        if had_target {
-            let _ = std::fs::rename(&backup, &target);
-        }
-        return Err(error);
-    }
     if had_target {
         let _ = std::fs::remove_dir_all(&backup);
     }
@@ -452,10 +567,16 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
 
 #[cfg(target_os = "macos")]
 fn confirm_macos_launcher_started(child: &mut Child) -> Result<()> {
-    // Packaged macOS bundles use a small launcher script. `spawn()` can succeed
-    // even when its later `exec`/osascript handoff fails, so catch immediate
-    // failures while leaving long-running GPUI and Terminal launches alone.
-    let deadline = std::time::Instant::now() + Duration::from_millis(600);
+    // The packaged launcher selects Terminal.app for Ratatui and direct exec
+    // for GPUI. Preserve that behavior and catch a failed script handoff.
+    confirm_launcher_started(child, "macOS launcher")
+}
+
+fn confirm_launcher_started(child: &mut Child, description: &str) -> Result<()> {
+    use std::time::{Duration, Instant};
+    // A running emulator owns its PTY/session/job control; never attach an
+    // orphaned raw binary to /dev/tty and assume it is in the foreground.
+    let deadline = Instant::now() + Duration::from_millis(600);
     loop {
         if let Some(status) = child
             .try_wait()
@@ -466,7 +587,9 @@ fn confirm_macos_launcher_started(child: &mut Child) -> Result<()> {
             }
             return Err(Error::native(
                 "launch updated application",
-                format!("macOS launcher exited early with {status}"),
+                format!(
+                    "{description} exited early with {status}; reopen the retained installation manually"
+                ),
             ));
         }
         if std::time::Instant::now() >= deadline {
@@ -817,7 +940,14 @@ mod tests {
         std::fs::write(&source, b"helper").unwrap();
         let launch_args = vec![OsString::from("--settings")];
 
-        let request = prepare_update_restart(&source, &staged, &target, &launch_args).unwrap();
+        let request = prepare_update_restart(
+            &source,
+            &staged,
+            &target,
+            &launch_args,
+            UpdateLaunchMode::GpuiKit,
+        )
+        .unwrap();
         assert_eq!(request.helper_path.parent(), Some(root.path()));
         assert!(!request.helper_path.starts_with(&target));
         assert_eq!(request.parent_pid, std::process::id());
@@ -840,6 +970,7 @@ mod tests {
             target_bundle: target.clone(),
             parent_pid: 0,
             launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
             working_dir: None,
         };
         assert!(apply_update_and_restart(&nested_request).is_err());
@@ -851,6 +982,7 @@ mod tests {
             target_bundle: target,
             parent_pid: std::process::id(),
             launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
             working_dir: None,
         };
         assert!(apply_update_and_restart(&self_parent).is_err());
@@ -912,6 +1044,7 @@ mod tests {
             target_bundle: target.clone(),
             parent_pid,
             launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
             working_dir: None,
         })
         .unwrap();
@@ -954,10 +1087,160 @@ mod tests {
             target_bundle: target,
             parent_pid: 0,
             launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
             working_dir: Some(root),
         })
         .expect("update apply from a target working directory must succeed");
         assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_console_apply_child_entry() {
+        let Some(root) = std::env::var_os("SOARA_UPDATE_CONSOLE_TEST_ROOT").map(PathBuf::from)
+        else {
+            return;
+        };
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let console_test = format!(
+            "{}::windows::tests::fresh_update_console_child_entry",
+            module.trim_end_matches("::tests")
+        );
+        let mut child = apply_update_and_restart(&UpdateApplyRequest {
+            staged_bundle: root.join(".soara-update-test/SoarA"),
+            target_bundle: root.join("SoarA"),
+            parent_pid: 0,
+            launch_args: vec!["--exact".into(), console_test.into(), "--nocapture".into()],
+            launch_mode: UpdateLaunchMode::Ratatui,
+            working_dir: Some(root),
+        })
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ratatui_update_opens_fresh_console_with_working_input_and_output() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("SoarA");
+        let staged = root.path().join(".soara-update-test/SoarA");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("old.txt"), b"old").unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), staged.join("SoarA.exe")).unwrap();
+        std::fs::write(staged.join("new.txt"), b"new").unwrap();
+        let result = root.path().join("console-result.txt");
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::update_console_apply_child_entry"),
+                "--nocapture",
+            ])
+            .current_dir(root.path())
+            .env("SOARA_UPDATE_CONSOLE_TEST_ROOT", root.path())
+            .env("SOARA_UPDATE_CONSOLE_TEST_RESULT", &result)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            std::fs::read(result).unwrap(),
+            b"console input and output verified"
+        );
+        assert!(target.join("new.txt").is_file());
+        assert!(!target.join("old.txt").exists());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn update_rollback_child_entry() {
+        let Some(root) = std::env::var_os("SOARA_UPDATE_ROLLBACK_TEST_ROOT").map(PathBuf::from)
+        else {
+            return;
+        };
+        let target_name = if cfg!(target_os = "macos") {
+            "SoarA.app"
+        } else {
+            "SoarA"
+        };
+        let target = root.join(target_name);
+        let staged = root.join(".soara-update-test").join(target_name);
+        let request = UpdateApplyRequest {
+            staged_bundle: staged.clone(),
+            target_bundle: target.clone(),
+            parent_pid: 0,
+            launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
+            working_dir: Some(root.clone()),
+        };
+        #[cfg(target_os = "macos")]
+        let result = apply_update_and_restart(&request);
+        #[cfg(not(target_os = "macos"))]
+        let result = apply_update_with_launcher(&request, |installed| {
+            assert!(installed.join("new.txt").exists());
+            assert!(!installed.join("old.txt").exists());
+            #[cfg(windows)]
+            let mut child = Command::new("cmd")
+                .args(["/C", "exit", "23"])
+                .spawn()
+                .unwrap();
+            #[cfg(not(windows))]
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "exit 23"])
+                .spawn()
+                .unwrap();
+            confirm_launcher_started(&mut child, "mock terminal launcher")?;
+            Ok(child)
+        });
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("exited early"));
+        assert_eq!(std::fs::read(target.join("old.txt")).unwrap(), b"old");
+        assert!(!target.join("new.txt").exists());
+        assert_eq!(std::fs::read(staged.join("new.txt")).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(root.join("download.zip")).unwrap(),
+            b"archive retained"
+        );
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn failed_launcher_rolls_back_applied_bundle_and_preserves_staging_and_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let target_name = if cfg!(target_os = "macos") {
+            "SoarA.app"
+        } else {
+            "SoarA"
+        };
+        let target = root.path().join(target_name);
+        let staged = root.path().join(".soara-update-test").join(target_name);
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("old.txt"), b"old").unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("new.txt"), b"new").unwrap();
+        std::fs::write(root.path().join("download.zip"), b"archive retained").unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = macos::bundle_executable(&staged);
+            std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+            std::fs::write(&executable, b"#!/bin/sh\nexit 23\n").unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::update_rollback_child_entry"),
+                "--nocapture",
+            ])
+            .current_dir(root.path())
+            .env("SOARA_UPDATE_ROLLBACK_TEST_ROOT", root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(target.join("old.txt").exists());
+        assert!(staged.join("new.txt").exists());
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]

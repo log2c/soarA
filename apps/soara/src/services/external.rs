@@ -243,6 +243,7 @@ impl Services {
             staged.bundle_path(),
             &target,
             &launch_args,
+            crate::UPDATE_LAUNCH_MODE,
         ) {
             Ok(request) => request,
             Err(error) => {

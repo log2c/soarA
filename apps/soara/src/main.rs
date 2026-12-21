@@ -27,12 +27,26 @@ const UI_VARIANT: &str = "ratatui";
 #[cfg(feature = "ui-gpui-kit")]
 const UI_VARIANT: &str = "gpui-kit";
 
+#[cfg(feature = "ui-ratatui")]
+const UPDATE_LAUNCH_MODE: soara_platform::system::UpdateLaunchMode =
+    soara_platform::system::UpdateLaunchMode::Ratatui;
+#[cfg(feature = "ui-gpui-kit")]
+const UPDATE_LAUNCH_MODE: soara_platform::system::UpdateLaunchMode =
+    soara_platform::system::UpdateLaunchMode::GpuiKit;
+
 fn main() -> Result<()> {
     let raw_arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if raw_arguments.first().is_some_and(|argument| {
         argument == std::ffi::OsStr::new(soara_platform::system::APPLY_UPDATE_ARGUMENT)
     }) {
         return apply_update_helper(&raw_arguments);
+    }
+    #[cfg(all(windows, feature = "ui-ratatui"))]
+    if std::env::var_os(soara_platform::system::UPDATE_CONSOLE_ENV).as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        soara_platform::system::reopen_update_console()
+            .context("无法连接更新后新建的终端控制台，请手动重新打开 SoarA")?;
     }
     // Package scripts use a file rather than stdout so this also works for the
     // Windows GUI-subsystem build, where no console is attached.
@@ -140,17 +154,29 @@ fn schedule_update_helper_cleanup() {
         });
 }
 
-fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
+fn parse_update_helper_request(
+    arguments: &[OsString],
+) -> Result<soara_platform::system::UpdateApplyRequest> {
     use soara_platform::system::{
-        APPLY_UPDATE_ARGUMENT, UPDATE_LAUNCH_ARGUMENTS_MARKER, UPDATE_PARENT_PID_ARGUMENT,
-        UPDATE_STAGING_ARGUMENT, UPDATE_TARGET_ARGUMENT, UPDATE_WORKING_DIR_ARGUMENT,
-        UpdateApplyRequest, apply_update_and_restart,
+        APPLY_UPDATE_ARGUMENT, UPDATE_LAUNCH_ARGUMENTS_MARKER, UPDATE_LAUNCH_MODE_ARGUMENT,
+        UPDATE_PARENT_PID_ARGUMENT, UPDATE_STAGING_ARGUMENT, UPDATE_TARGET_ARGUMENT,
+        UPDATE_WORKING_DIR_ARGUMENT, UpdateApplyRequest, UpdateLaunchMode,
     };
+    if arguments.first().map(OsString::as_os_str)
+        != Some(std::ffi::OsStr::new(APPLY_UPDATE_ARGUMENT))
+    {
+        anyhow::bail!("更新 helper 参数无效");
+    }
+    let marker = arguments
+        .iter()
+        .position(|argument| argument == std::ffi::OsStr::new(UPDATE_LAUNCH_ARGUMENTS_MARKER))
+        .context("更新 helper 缺少启动参数标记")?;
+    let metadata = &arguments[..marker];
     let value_after = |name: &str| {
-        arguments
+        metadata
             .iter()
             .position(|argument| argument == std::ffi::OsStr::new(name))
-            .and_then(|index| arguments.get(index + 1))
+            .and_then(|index| metadata.get(index + 1))
             .cloned()
     };
     let staged_bundle = value_after(UPDATE_STAGING_ARGUMENT)
@@ -164,46 +190,46 @@ fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
         .to_string_lossy()
         .parse::<u32>()
         .context("更新 helper 父进程无效")?;
+    let launch_mode = UpdateLaunchMode::parse(
+        &value_after(UPDATE_LAUNCH_MODE_ARGUMENT).context("更新 helper 缺少 UI 启动模式")?,
+    )?;
     let working_dir = value_after(UPDATE_WORKING_DIR_ARGUMENT).map(PathBuf::from);
-    let marker = arguments
-        .iter()
-        .position(|argument| argument == std::ffi::OsStr::new(UPDATE_LAUNCH_ARGUMENTS_MARKER))
-        .context("更新 helper 缺少启动参数标记")?;
-    let launch_args = arguments.get(marker + 1..).unwrap_or_default().to_vec();
-    if !arguments
-        .first()
-        .is_some_and(|argument| argument == std::ffi::OsStr::new(APPLY_UPDATE_ARGUMENT))
-    {
-        anyhow::bail!("更新 helper 参数无效");
-    }
-    let request = UpdateApplyRequest {
+    Ok(UpdateApplyRequest {
         staged_bundle,
-        target_bundle: target_bundle.clone(),
+        target_bundle,
         parent_pid,
-        launch_args: launch_args.clone(),
-        working_dir: working_dir.clone(),
-    };
-    match apply_update_and_restart(&request) {
+        launch_args: arguments[marker + 1..].to_vec(),
+        launch_mode,
+        working_dir,
+    })
+}
+
+fn apply_update_helper(arguments: &[OsString]) -> Result<()> {
+    let request = parse_update_helper_request(arguments)?;
+    match soara_platform::system::apply_update_and_restart(&request) {
         Ok(_) => Ok(()),
         Err(error) => {
-            // The old process has already exited at this point. If replacement
-            // or launch failed after rollback, reopen the existing installation
-            // instead of leaving the application closed.
-            if let Ok(executable) =
-                soara_platform::system::application_bundle_executable(&target_bundle)
-            {
-                let mut command = std::process::Command::new(executable);
-                command
-                    .args(&launch_args)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                if let Some(directory) = working_dir.as_ref().filter(|path| path.is_dir()) {
-                    command.current_dir(directory);
-                }
-                let _ = command.spawn();
+            // Replacement restores the old bundle before returning an error.
+            // Reopen it with exactly the same console/desktop handoff used for
+            // the updated application, including terminal startup validation.
+            let reopen = soara_platform::system::launch_application_bundle(
+                &request.target_bundle,
+                &request.launch_args,
+                request.working_dir.as_deref(),
+                request.launch_mode,
+            );
+            let detail = match reopen {
+                Ok(_) => format!("更新失败，已重新打开原安装：{error}"),
+                Err(reopen_error) => format!(
+                    "更新失败：{error}；无法重新打开原安装：{reopen_error}；请手动打开 SoarA，下载包已保留"
+                ),
+            };
+            // The helper is detached from the original UI. Persist its failure
+            // so a failed desktop handoff is not silently lost with null stdio.
+            if let Some(parent) = request.target_bundle.parent() {
+                let _ = std::fs::write(parent.join(".soara-update-error.log"), &detail);
             }
-            Err(anyhow::anyhow!(error.to_string()))
+            Err(anyhow::anyhow!(detail))
         }
     }
 }
@@ -279,6 +305,72 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_helper_preserves_ui_mode_and_original_argument_boundaries() {
+        use soara_platform::system::*;
+        for mode in [UpdateLaunchMode::Ratatui, UpdateLaunchMode::GpuiKit] {
+            let arguments: Vec<OsString> = [
+                APPLY_UPDATE_ARGUMENT,
+                UPDATE_STAGING_ARGUMENT,
+                "staging path",
+                UPDATE_TARGET_ARGUMENT,
+                "target path",
+                UPDATE_PARENT_PID_ARGUMENT,
+                "123",
+                UPDATE_LAUNCH_MODE_ARGUMENT,
+                mode.as_str(),
+                UPDATE_WORKING_DIR_ARGUMENT,
+                "working directory",
+                UPDATE_LAUNCH_ARGUMENTS_MARKER,
+                "--data-dir",
+                "data path; $(literal)",
+                UPDATE_LAUNCH_MODE_ARGUMENT,
+                "not-helper-metadata",
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+            let request = parse_update_helper_request(&arguments).unwrap();
+            assert_eq!(request.launch_mode, mode);
+            assert_eq!(request.parent_pid, 123);
+            assert_eq!(
+                request.working_dir,
+                Some(PathBuf::from("working directory"))
+            );
+            assert_eq!(request.launch_args, arguments[12..]);
+        }
+        assert_eq!(UPDATE_LAUNCH_MODE.as_str(), UI_VARIANT);
+    }
+
+    #[test]
+    fn update_helper_requires_explicit_valid_mode_before_the_launch_marker() {
+        use soara_platform::system::*;
+        let mut arguments: Vec<OsString> = [
+            APPLY_UPDATE_ARGUMENT,
+            UPDATE_STAGING_ARGUMENT,
+            "staged",
+            UPDATE_TARGET_ARGUMENT,
+            "target",
+            UPDATE_PARENT_PID_ARGUMENT,
+            "0",
+            UPDATE_LAUNCH_ARGUMENTS_MARKER,
+            UPDATE_LAUNCH_MODE_ARGUMENT,
+            "ratatui",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert!(parse_update_helper_request(&arguments).is_err());
+        arguments.splice(
+            7..7,
+            [
+                OsString::from(UPDATE_LAUNCH_MODE_ARGUMENT),
+                OsString::from("unknown"),
+            ],
+        );
+        assert!(parse_update_helper_request(&arguments).is_err());
+    }
 
     #[test]
     fn build_variant_metadata_is_written_without_starting_the_ui() {

@@ -34,6 +34,49 @@ pub(crate) fn bundle_executable(bundle: &Path) -> std::path::PathBuf {
     bundle.join("SoarA.exe")
 }
 
+// Keep the few console APIs here without broadening platform dependencies.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetStdHandle(kind: u32, handle: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    fn GetConsoleMode(handle: windows_sys::Win32::Foundation::HANDLE, mode: *mut u32) -> i32;
+}
+
+pub(crate) fn reopen_console_stdio() -> Result<()> {
+    use std::{fs::OpenOptions, os::windows::io::IntoRawHandle};
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    // Open against this child's newly allocated console, rather than inheriting
+    // the helper's NUL handles. Open all three before changing any standard slot.
+    let input = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONIN$")
+        .map_err(|error| Error::io("open fresh console input", error))?;
+    let output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("CONOUT$")
+        .map_err(|error| Error::io("open fresh console output", error))?;
+    let error_output = output
+        .try_clone()
+        .map_err(|error| Error::io("duplicate fresh console output", error))?;
+    for (kind, file) in [(-10i32, input), (-11, output), (-12, error_output)] {
+        let handle = file.into_raw_handle();
+        let mut mode = 0;
+        // SAFETY: this module owns an open console device handle. SetStdHandle
+        // retains it for the process lifetime; close only if installation fails.
+        if unsafe { GetConsoleMode(handle, &mut mode) } == 0
+            || unsafe { SetStdHandle(kind as u32, handle) } == 0
+        {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: a failed standard-handle installation did not transfer ownership.
+            unsafe { CloseHandle(handle) };
+            return Err(Error::io("bind fresh console standard handles", error));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn wait_for_process_exit(pid: u32) -> Result<()> {
     use windows_sys::Win32::{
         Foundation::CloseHandle,
@@ -119,6 +162,105 @@ fn wide(value: &str) -> Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_update_console_child_entry() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        if std::env::var_os(super::super::UPDATE_CONSOLE_ENV).as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            return;
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct KeyEvent {
+            down: i32,
+            repeat: u16,
+            virtual_key: u16,
+            scan_code: u16,
+            character: u16,
+            modifiers: u32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct InputRecord {
+            event_type: u16,
+            key: KeyEvent,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn WriteConsoleW(
+                handle: HANDLE,
+                buffer: *const u16,
+                count: u32,
+                written: *mut u32,
+                reserved: *mut std::ffi::c_void,
+            ) -> i32;
+            fn FlushConsoleInputBuffer(handle: HANDLE) -> i32;
+            fn WriteConsoleInputW(
+                handle: HANDLE,
+                records: *const InputRecord,
+                count: u32,
+                written: *mut u32,
+            ) -> i32;
+            fn ReadConsoleInputW(
+                handle: HANDLE,
+                records: *mut InputRecord,
+                count: u32,
+                read: *mut u32,
+            ) -> i32;
+        }
+        reopen_console_stdio().unwrap();
+        let input = std::io::stdin().as_raw_handle();
+        let output = std::io::stdout().as_raw_handle();
+        let stderr = std::io::stderr().as_raw_handle();
+        for handle in [input, output, stderr] {
+            let mut mode = 0;
+            // SAFETY: the reopened standard handles are live in this child.
+            assert_ne!(unsafe { GetConsoleMode(handle, &mut mode) }, 0);
+        }
+        let text: Vec<_> = "SoarA console output test\r\n".encode_utf16().collect();
+        let mut written = 0;
+        // SAFETY: the buffer contains exactly text.len() UTF-16 units and output is a console handle.
+        assert_ne!(
+            unsafe {
+                WriteConsoleW(
+                    output,
+                    text.as_ptr(),
+                    text.len() as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        assert_eq!(written as usize, text.len());
+        let key = InputRecord {
+            event_type: 1,
+            key: KeyEvent {
+                down: 1,
+                repeat: 1,
+                virtual_key: 0x51,
+                character: b'q' as u16,
+                ..Default::default()
+            },
+        };
+        // SAFETY: the input console is owned by this test child; the record has
+        // the Win32 INPUT_RECORD/KEY_EVENT_RECORD ABI and lives across each call.
+        unsafe {
+            assert_ne!(FlushConsoleInputBuffer(input), 0);
+            assert_ne!(WriteConsoleInputW(input, &key, 1, &mut written), 0);
+            assert_eq!(written, 1);
+            let mut received = InputRecord::default();
+            assert_ne!(ReadConsoleInputW(input, &mut received, 1, &mut written), 0);
+            assert_eq!(written, 1);
+            assert_eq!(received.event_type, 1);
+            assert_eq!(received.key.character, b'q' as u16);
+        }
+        let result = std::env::var_os("SOARA_UPDATE_CONSOLE_TEST_RESULT").unwrap();
+        std::fs::write(result, b"console input and output verified").unwrap();
+    }
 
     #[test]
     fn self_update_bundle_requires_dedicated_application_directory() {

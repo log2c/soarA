@@ -89,6 +89,8 @@ struct UiLocalState {
     watch_result_focus: usize,
     watch_delete_confirm: Option<(String, String)>,
     quotes_selected: usize,
+    update_visible: bool,
+    pending_update_page: bool,
     click_targets: RefCell<Vec<(Rect, ClickAction)>>,
 }
 
@@ -502,6 +504,18 @@ pub fn run(mut bridge: UiBridge, initial_page: Page) -> io::Result<()> {
     }
 
     loop {
+        // Check deferred visibility every frame, including after an editor
+        // closes without a new application snapshot arriving.
+        if follow_update_visibility(
+            snapshot.visibility.update,
+            editing.is_some(),
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local_state,
+        ) {
+            option_focus = option_focus_for(&snapshot, page, section, selected);
+        }
         let now = Instant::now();
         let cursor_visible = now.duration_since(last_activity) < CURSOR_IDLE_TIMEOUT;
         local_state.cursor_hidden = !cursor_visible;
@@ -1664,6 +1678,40 @@ fn handle_mouse(
             }
         }
     }
+}
+
+fn follow_update_visibility(
+    visible: bool,
+    editing: bool,
+    bridge: &UiBridge,
+    page: &mut Page,
+    selected: &mut usize,
+    local: &mut UiLocalState,
+) -> bool {
+    if visible && !local.update_visible {
+        local.pending_update_page = true;
+    } else if !visible {
+        local.pending_update_page = false;
+    }
+    local.update_visible = visible;
+    if !local.pending_update_page
+        || editing
+        || local.watch_add_mode
+        || local.watch_delete_confirm.is_some()
+        || local.sync_confirm.is_some()
+    {
+        return false;
+    }
+    local.pending_update_page = false;
+    if *page == Page::Update {
+        return false;
+    }
+    switch_page_memory(bridge, *page, Page::Update, selected, local);
+    *page = Page::Update;
+    local.chart_return = None;
+    // Visibility means an existing automatic download/install needs to be
+    // shown. Sending CheckUpdates here would start a redundant manual check.
+    true
 }
 
 fn switch_page_memory(
@@ -6106,6 +6154,144 @@ mod tests {
             &mut local,
         );
         assert_eq!(selected, 1);
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn automatic_update_visibility_opens_progress_without_checking_again_and_remembers_quotes() {
+        let snapshot = AppSnapshot::default();
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot, 32);
+        let mut page = Page::Quotes;
+        let mut selected = 7;
+        let mut local = UiLocalState::default();
+        assert!(!follow_update_visibility(
+            false,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert!(follow_update_visibility(
+            true,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert_eq!(page, Page::Update);
+        assert_eq!(selected, 0);
+        assert_eq!(local.quotes_selected, 7);
+        while let Ok(command) = commands.try_recv() {
+            assert!(matches!(command, UiCommand::SetWindowVisible { .. }));
+        }
+        switch_page_memory(&bridge, page, Page::Quotes, &mut selected, &mut local);
+        page = Page::Quotes;
+        assert_eq!(selected, 7);
+        // Later download/progress snapshots must not steal the page again.
+        assert!(!follow_update_visibility(
+            true,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert_eq!(page, Page::Quotes);
+        assert!(!follow_update_visibility(
+            false,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert!(follow_update_visibility(
+            true,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+    }
+
+    #[test]
+    fn automatic_update_visibility_waits_for_editor_even_without_another_snapshot() {
+        let snapshot = AppSnapshot::default();
+        let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 32);
+        let mut page = Page::Settings;
+        let mut selected = 0;
+        let mut section = 0;
+        let mut editing = Some(EditorBuffer::from("unfinished setting"));
+        let original = editing.clone();
+        let mut local = UiLocalState::default();
+        assert!(!follow_update_visibility(
+            true,
+            editing.is_some(),
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert_eq!(page, Page::Settings);
+        assert_eq!(editing, original);
+        assert!(commands.try_recv().is_err());
+        handle_key_state(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+            &snapshot,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut section,
+            &mut editing,
+            &mut 0,
+            &mut CandleViewport::default(),
+            &mut market::MarketState::default(),
+            &mut market::ConstituentState::default(),
+            &mut local,
+        );
+        assert!(editing.is_none());
+        assert!(follow_update_visibility(
+            true,
+            editing.is_some(),
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert_eq!(page, Page::Update);
+        while let Ok(command) = commands.try_recv() {
+            assert!(matches!(command, UiCommand::SetWindowVisible { .. }));
+        }
+    }
+
+    #[test]
+    fn hidden_update_cancels_deferred_navigation() {
+        let (bridge, mut commands, _publisher) = UiBridge::channel(AppSnapshot::default(), 8);
+        let mut page = Page::Settings;
+        let mut selected = 2;
+        let mut local = UiLocalState::default();
+        assert!(!follow_update_visibility(
+            true,
+            true,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert!(!follow_update_visibility(
+            false,
+            false,
+            &bridge,
+            &mut page,
+            &mut selected,
+            &mut local
+        ));
+        assert_eq!(page, Page::Settings);
+        assert_eq!(selected, 2);
         assert!(commands.try_recv().is_err());
     }
 
