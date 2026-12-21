@@ -75,6 +75,24 @@ fn reordered_watch_codes(
     Some(codes)
 }
 
+fn floating_column_width_settings(
+    order: &[i32],
+    widths: &serde_json::Map<String, Value>,
+) -> Vec<(i32, i32)> {
+    soara_domain::normalized_column_order(order)
+        .into_iter()
+        .map(|id| {
+            let width = widths
+                .get(&id.to_string())
+                .and_then(Value::as_i64)
+                .and_then(|value| i32::try_from(value).ok())
+                .unwrap_or(0)
+                .max(0);
+            (id, width)
+        })
+        .collect()
+}
+
 fn is_pseudo_group(group: &GroupView) -> bool {
     group.is_all || group.is_other
 }
@@ -1456,13 +1474,14 @@ impl AppView {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let width_settings = floating_column_width_settings(&order, &widths);
         let mut body = div().v_flex().gap_2().py_3().child(
             div()
                 .text_xs()
                 .text_color(rgb(MUTED))
-                .child("勾选显示，箭头调整顺序；最大宽度 0 表示按内容自动适应。"),
+                .child("每列分别设置显示状态、顺序和最大宽度；最大宽度 0 表示按内容自适应。"),
         );
-        for (position, id) in order.iter().copied().enumerate() {
+        for (position, (id, width)) in width_settings.iter().copied().enumerate() {
             let title = COLUMN_TITLES[id as usize];
             let key = id.to_string();
             let checked = visible
@@ -1479,11 +1498,7 @@ impl AppView {
             if position + 1 < order.len() {
                 down.swap(position, position + 1);
             }
-            let width = widths
-                .get(&key)
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .to_string();
+            let width = width.to_string();
             let input =
                 self.settings_bound_input(&format!("column-max:{id}"), &width, false, window, cx);
             let bridge = self.bridge.clone();
@@ -3307,8 +3322,37 @@ fn color_text(value: &Value) -> String {
 
 #[cfg(test)]
 mod group_tests {
-    use super::{apply_group_rename, is_pseudo_group, is_reserved_group_name};
+    use super::{
+        apply_group_rename, floating_column_width_settings, is_pseudo_group, is_reserved_group_name,
+    };
+    use serde_json::{Map, json};
     use soara_application::ui::GroupView;
+
+    #[test]
+    fn floating_width_settings_cover_each_column_with_content_adaptive_defaults() {
+        let mut widths = Map::new();
+        assert_eq!(
+            floating_column_width_settings(&[], &widths),
+            (0..10).map(|id| (id, 0)).collect::<Vec<_>>()
+        );
+        widths.insert("2".into(), json!(24));
+        widths.insert("7".into(), json!(36));
+        assert_eq!(
+            floating_column_width_settings(&[7, 2], &widths),
+            [
+                (7, 36),
+                (2, 24),
+                (0, 0),
+                (1, 0),
+                (3, 0),
+                (4, 0),
+                (5, 0),
+                (6, 0),
+                (8, 0),
+                (9, 0)
+            ]
+        );
+    }
 
     #[test]
     fn pseudo_groups_are_protected_and_reserved_names_are_rejected() {
