@@ -19,6 +19,14 @@ fi
 [[ -x "$EXECUTABLE" ]] || { printf 'Missing executable: %s\n' "$EXECUTABLE" >&2; exit 1; }
 PACKAGE_ROOT="$PROJECT_ROOT/target/package"
 mkdir -p "$PACKAGE_ROOT"
+VARIANT_METADATA="$(mktemp "$PACKAGE_ROOT/.variant-check-$CPU_ARCH-XXXXXX")"
+trap 'rm -f "$VARIANT_METADATA"' EXIT
+"$EXECUTABLE" --write-build-variant "$VARIANT_METADATA"
+BUILT_VARIANT="$(<"$VARIANT_METADATA")"
+if [[ "$BUILT_VARIANT" != ratatui ]]; then
+  printf 'Built UI variant %s does not match requested variant ratatui.\n' "$BUILT_VARIANT" >&2
+  exit 1
+fi
 STAGING_DIR="$(mktemp -d "$PACKAGE_ROOT/linux-$CPU_ARCH-XXXXXX")"
 BUNDLE="$STAGING_DIR/SoarA"
 mkdir -p "$BUNDLE"

@@ -22,12 +22,30 @@ const SETTINGS_SURFACE: SettingsSurface = SettingsSurface::Ratatui;
 #[cfg(feature = "ui-gpui-kit")]
 const SETTINGS_SURFACE: SettingsSurface = SettingsSurface::GpuiKit;
 
+#[cfg(feature = "ui-ratatui")]
+const UI_VARIANT: &str = "ratatui";
+#[cfg(feature = "ui-gpui-kit")]
+const UI_VARIANT: &str = "gpui-kit";
+
 fn main() -> Result<()> {
     let raw_arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     if raw_arguments.first().is_some_and(|argument| {
         argument == std::ffi::OsStr::new(soara_platform::system::APPLY_UPDATE_ARGUMENT)
     }) {
         return apply_update_helper(&raw_arguments);
+    }
+    // Package scripts use a file rather than stdout so this also works for the
+    // Windows GUI-subsystem build, where no console is attached.
+    if raw_arguments
+        .first()
+        .is_some_and(|argument| argument == std::ffi::OsStr::new("--write-build-variant"))
+    {
+        let destination = raw_arguments
+            .get(1)
+            .filter(|_| raw_arguments.len() == 2)
+            .context("--write-build-variant 需要且只接受一个文件路径")?;
+        write_build_variant(PathBuf::from(destination.as_os_str()))?;
+        return Ok(());
     }
     schedule_update_helper_cleanup();
     let arguments: Vec<String> = raw_arguments
@@ -99,6 +117,11 @@ fn main() -> Result<()> {
         Err(error) => diagnostics.record_error("main", &format!("{error:#}")),
     }
     result
+}
+
+fn write_build_variant(destination: PathBuf) -> Result<()> {
+    std::fs::write(&destination, format!("{UI_VARIANT}\n"))
+        .with_context(|| format!("无法写入 UI 构建变体元数据：{}", destination.display()))
 }
 
 fn schedule_update_helper_cleanup() {
@@ -251,4 +274,23 @@ fn run(
     // A failed logger or an outstanding blocking task must not defeat the exit deadline.
     runtime.shutdown_timeout(Duration::from_millis(250));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_variant_metadata_is_written_without_starting_the_ui() {
+        let directory =
+            std::env::temp_dir().join(format!("soara-build-variant-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("variant.txt");
+        write_build_variant(path.clone()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{UI_VARIANT}\n")
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

@@ -17,6 +17,18 @@ if (!$NoBuild) {
 }
 $Executable = Join-Path $ProjectRoot "target/$RustTarget/release/soara.exe"
 if (!(Test-Path $Executable)) { throw "Executable is missing: $Executable" }
+$VariantMetadata = New-TemporaryFile
+try {
+    & $Executable --write-build-variant $VariantMetadata.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the built UI variant.' }
+    $BuiltVariant = (Get-Content -Raw $VariantMetadata.FullName).Trim()
+    if ($BuiltVariant -ne $Variant) {
+        throw "Built UI variant '$BuiltVariant' does not match requested variant '$Variant'."
+    }
+}
+finally {
+    Remove-Item -Force $VariantMetadata.FullName -ErrorAction SilentlyContinue
+}
 $PackageRoot = Join-Path $ProjectRoot 'target/package'
 New-Item -ItemType Directory -Force -Path $PackageRoot | Out-Null
 $Stage = Join-Path $PackageRoot ('windows-' + [guid]::NewGuid().ToString('N'))

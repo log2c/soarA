@@ -60,8 +60,9 @@ fn resolve_executable_path(executable: &Path) -> Result<PathBuf> {
 /// Return the installed application bundle containing an executable.
 ///
 /// On Windows this is the executable's parent directory (`SoarA/`); on
-/// macOS it is the enclosing `.app` directory. The executable must already
-/// exist and may not be a symlink.
+/// Linux it is the dedicated packaged `SoarA/` directory; on macOS it is the
+/// enclosing `.app` directory. The executable must already exist and may not
+/// be a symlink.
 pub fn current_application_bundle(executable: impl AsRef<Path>) -> Result<PathBuf> {
     let executable = executable.as_ref();
     let metadata = std::fs::symlink_metadata(executable)
@@ -414,7 +415,8 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
         launch_command.current_dir(working_dir);
     }
     let launch = launch_command.spawn();
-    let child = match launch {
+    #[allow(unused_mut)] // Mutable only for the macOS launcher handoff check.
+    let mut child = match launch {
         Ok(child) => child,
         Err(error) => {
             let _ = std::fs::rename(&target, &staged);
@@ -424,6 +426,16 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
             return Err(Error::io("launch updated application", error));
         }
     };
+    #[cfg(target_os = "macos")]
+    if let Err(error) = confirm_macos_launcher_started(&mut child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::rename(&target, &staged);
+        if had_target {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        return Err(error);
+    }
     if had_target {
         let _ = std::fs::remove_dir_all(&backup);
     }
@@ -436,6 +448,32 @@ pub fn apply_update_and_restart(request: &UpdateApplyRequest) -> Result<Child> {
         let _ = std::fs::remove_dir(parent);
     }
     Ok(child)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_macos_launcher_started(child: &mut Child) -> Result<()> {
+    // Packaged macOS bundles use a small launcher script. `spawn()` can succeed
+    // even when its later `exec`/osascript handoff fails, so catch immediate
+    // failures while leaving long-running GPUI and Terminal launches alone.
+    let deadline = std::time::Instant::now() + Duration::from_millis(600);
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| Error::io("check updated application launch", error))?
+        {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(Error::native(
+                "launch updated application",
+                format!("macOS launcher exited early with {status}"),
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn unique_sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
@@ -716,6 +754,19 @@ mod tests {
         assert!(!valid_terminal_tty("/dev/ttys004\" & do shell script \"x"));
         assert!(!valid_terminal_tty("/dev/null"));
         assert!(!valid_terminal_tty(""));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_launcher_early_failure_is_not_treated_as_a_successful_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let launcher = root.path().join("failed-launcher");
+        std::fs::write(&launcher, b"#!/bin/sh\nexit 23\n").unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = Command::new(&launcher).spawn().unwrap();
+        assert!(confirm_macos_launcher_started(&mut child).is_err());
     }
 
     #[cfg(unix)]

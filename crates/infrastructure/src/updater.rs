@@ -337,6 +337,37 @@ impl UiVariant {
     }
 }
 
+fn supported_asset_target(
+    platform: DesktopPlatform,
+    architecture: Architecture,
+    ui_variant: UiVariant,
+) -> bool {
+    matches!(
+        (platform, architecture, ui_variant),
+        (
+            DesktopPlatform::MacOs,
+            Architecture::Arm64,
+            UiVariant::Ratatui
+        ) | (
+            DesktopPlatform::MacOs,
+            Architecture::Arm64,
+            UiVariant::GpuiKit
+        ) | (
+            DesktopPlatform::Windows,
+            Architecture::X86_64,
+            UiVariant::Ratatui
+        ) | (
+            DesktopPlatform::Windows,
+            Architecture::X86_64,
+            UiVariant::GpuiKit
+        ) | (
+            DesktopPlatform::Linux,
+            Architecture::X86_64,
+            UiVariant::Ratatui
+        )
+    )
+}
+
 fn asset_matches(
     asset: &ReleaseAsset,
     platform: DesktopPlatform,
@@ -344,7 +375,7 @@ fn asset_matches(
     ui_variant: UiVariant,
 ) -> bool {
     if asset.browser_download_url.is_empty()
-        || (platform == DesktopPlatform::Linux && ui_variant == UiVariant::GpuiKit)
+        || !supported_asset_target(platform, architecture, ui_variant)
     {
         return false;
     }
@@ -1065,6 +1096,9 @@ mod tests {
                 "SoarA-windows-gpui-kit-release-v1.2.3-arm64.zip",
                 "SoarA-linux-gpui-kit-release-v1.2.3-x86_64.zip",
                 "SoarA-macos-gpui-kit-release-v1.2.3-x86_64.zip",
+                "SoarA-macos-ratatui-release-v1.2.3-arm64.zip",
+                "SoarA-macos-gpui-kit-release-v1.2.3-arm64.zip",
+                "SoarA-linux-ratatui-release-v1.2.3-x86_64.zip",
                 "SoarA-windows-gpui-kit-release-v1.2.3-x86_64.sha256.zip",
             ]
             .into_iter()
@@ -1106,6 +1140,39 @@ mod tests {
                 .name,
             "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip"
         );
+        assert_eq!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::MacOs,
+                    Architecture::Arm64,
+                    UiVariant::Ratatui
+                )
+                .unwrap()
+                .name,
+            "SoarA-macos-ratatui-release-v1.2.3-arm64.zip"
+        );
+        assert_eq!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::MacOs,
+                    Architecture::Arm64,
+                    UiVariant::GpuiKit
+                )
+                .unwrap()
+                .name,
+            "SoarA-macos-gpui-kit-release-v1.2.3-arm64.zip"
+        );
+        assert_eq!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Linux,
+                    Architecture::X86_64,
+                    UiVariant::Ratatui
+                )
+                .unwrap()
+                .name,
+            "SoarA-linux-ratatui-release-v1.2.3-x86_64.zip"
+        );
         assert!(
             release
                 .asset_for_variant(
@@ -1113,7 +1180,7 @@ mod tests {
                     Architecture::Arm64,
                     UiVariant::GpuiKit
                 )
-                .is_some()
+                .is_none()
         );
         assert!(
             release
@@ -1131,7 +1198,7 @@ mod tests {
                     Architecture::X86_64,
                     UiVariant::GpuiKit
                 )
-                .is_some()
+                .is_none()
         );
         assert!(
             release
@@ -1162,6 +1229,76 @@ mod tests {
         );
         assert!(validate_asset_name("../../evil").is_err());
         assert!(validate_asset_name("C:\\evil.zip").is_err());
+    }
+
+    #[test]
+    fn only_release_pipeline_platform_variant_targets_are_supported() {
+        let supported = [
+            (
+                DesktopPlatform::MacOs,
+                Architecture::Arm64,
+                UiVariant::Ratatui,
+            ),
+            (
+                DesktopPlatform::MacOs,
+                Architecture::Arm64,
+                UiVariant::GpuiKit,
+            ),
+            (
+                DesktopPlatform::Windows,
+                Architecture::X86_64,
+                UiVariant::Ratatui,
+            ),
+            (
+                DesktopPlatform::Windows,
+                Architecture::X86_64,
+                UiVariant::GpuiKit,
+            ),
+            (
+                DesktopPlatform::Linux,
+                Architecture::X86_64,
+                UiVariant::Ratatui,
+            ),
+        ];
+        for target in supported {
+            assert!(supported_asset_target(target.0, target.1, target.2));
+        }
+
+        let unsupported = [
+            (
+                DesktopPlatform::MacOs,
+                Architecture::X86_64,
+                UiVariant::Ratatui,
+            ),
+            (
+                DesktopPlatform::MacOs,
+                Architecture::X86_64,
+                UiVariant::GpuiKit,
+            ),
+            (
+                DesktopPlatform::Windows,
+                Architecture::Arm64,
+                UiVariant::Ratatui,
+            ),
+            (
+                DesktopPlatform::Windows,
+                Architecture::X86,
+                UiVariant::GpuiKit,
+            ),
+            (
+                DesktopPlatform::Linux,
+                Architecture::Arm64,
+                UiVariant::Ratatui,
+            ),
+            (
+                DesktopPlatform::Linux,
+                Architecture::X86_64,
+                UiVariant::GpuiKit,
+            ),
+        ];
+        for target in unsupported {
+            assert!(!supported_asset_target(target.0, target.1, target.2));
+        }
     }
 
     #[test]
