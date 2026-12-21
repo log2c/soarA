@@ -289,78 +289,92 @@ pub struct ReleaseInfo {
     pub draft: bool,
 }
 impl ReleaseInfo {
+    /// Compatibility selector for the default Ratatui UI.
     pub fn platform_asset(&self) -> Option<&ReleaseAsset> {
-        self.asset_for(DesktopPlatform::current(), Architecture::current())
+        self.platform_asset_for(UiVariant::Ratatui)
     }
+    pub fn platform_asset_for(&self, ui_variant: UiVariant) -> Option<&ReleaseAsset> {
+        self.asset_for_variant(
+            DesktopPlatform::current(),
+            Architecture::current(),
+            ui_variant,
+        )
+    }
+    /// Compatibility selector for the default Ratatui UI.
     pub fn asset_for(
         &self,
         platform: DesktopPlatform,
         architecture: Architecture,
     ) -> Option<&ReleaseAsset> {
+        self.asset_for_variant(platform, architecture, UiVariant::Ratatui)
+    }
+    /// Select only an archive whose platform, architecture, and UI variant all match.
+    /// There is deliberately no fallback between UI variants.
+    pub fn asset_for_variant(
+        &self,
+        platform: DesktopPlatform,
+        architecture: Architecture,
+        ui_variant: UiVariant,
+    ) -> Option<&ReleaseAsset> {
         self.assets
             .iter()
-            .enumerate()
-            .filter_map(|(index, asset)| {
-                asset_score(asset, platform, architecture)
-                    .map(|score| (score, std::cmp::Reverse(index), asset))
-            })
-            .max_by_key(|(score, index, _)| (*score, *index))
-            .map(|(_, _, asset)| asset)
+            .find(|asset| asset_matches(asset, platform, architecture, ui_variant))
     }
 }
-fn asset_score(
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UiVariant {
+    Ratatui,
+    GpuiKit,
+}
+impl UiVariant {
+    /// Canonical UI-variant name used in release archive filenames.
+    pub const fn archive_name(self) -> &'static str {
+        match self {
+            Self::Ratatui => "ratatui",
+            Self::GpuiKit => "gpui-kit",
+        }
+    }
+}
+
+fn asset_matches(
     asset: &ReleaseAsset,
     platform: DesktopPlatform,
     architecture: Architecture,
-) -> Option<u16> {
-    let name = asset.name.to_ascii_lowercase();
+    ui_variant: UiVariant,
+) -> bool {
     if asset.browser_download_url.is_empty()
-        || !name.ends_with(".zip")
-        || name.contains("checksum")
-        || name.contains("sha256")
-        || name.contains("symbols")
-        || name.ends_with(".sig")
-        || name.ends_with(".asc")
+        || (platform == DesktopPlatform::Linux && ui_variant == UiVariant::GpuiKit)
     {
-        return None;
+        return false;
     }
-    let matches_platform = match platform {
-        DesktopPlatform::MacOs => ["macos", "darwin", "osx", "mac-", "mac_"]
-            .iter()
-            .any(|key| name.contains(key)),
-        DesktopPlatform::Windows => ["windows", "win64", "win32", "win-", "win_"]
-            .iter()
-            .any(|key| name.contains(key)),
-        DesktopPlatform::Linux => name.contains("linux") || name.ends_with(".appimage"),
+    let platform_name = match platform {
+        DesktopPlatform::MacOs => "macos",
+        DesktopPlatform::Windows => "windows",
+        DesktopPlatform::Linux => "linux",
     };
-    if !matches_platform {
-        return None;
-    }
-    let arm = name.contains("arm64") || name.contains("aarch64");
-    let x64 = name.contains("x86_64")
-        || name.contains("amd64")
-        || name.contains("x64")
-        || name.contains("win64");
-    let x86 = name.contains("i686")
-        || name.contains("i386")
-        || name.contains("win32")
-        || (name.contains("x86") && !x64);
-    let universal = name.contains("universal");
-    let score = if universal {
-        110
-    } else if arm || x64 || x86 {
-        if (arm && architecture == Architecture::Arm64)
-            || (x64 && architecture == Architecture::X86_64)
-            || (x86 && architecture == Architecture::X86)
-        {
-            120
-        } else {
-            return None;
-        }
-    } else {
-        80
+    let architecture_name = match architecture {
+        Architecture::Arm64 => "arm64",
+        Architecture::X86_64 => "x86_64",
+        Architecture::X86 => "x86",
+        Architecture::Other => return false,
     };
-    Some(score + 10)
+    let name = asset.name.to_ascii_lowercase();
+    let prefix = format!(
+        "soara-{platform_name}-{}-release-",
+        ui_variant.archive_name()
+    );
+    let suffix = format!("-{architecture_name}.zip");
+    let Some(tag) = name
+        .strip_prefix(&prefix)
+        .and_then(|remainder| remainder.strip_suffix(&suffix))
+    else {
+        return false;
+    };
+    !tag.is_empty()
+        && !name.contains("checksum")
+        && !name.contains("sha256")
+        && !name.contains("symbols")
 }
 
 #[derive(Clone, Debug)]
@@ -1031,32 +1045,33 @@ mod tests {
         }
     }
     #[test]
-    fn mirror_rules_and_platform_assets() {
+    fn mirror_rules_still_accelerate_release_downloads() {
         assert_eq!(accelerated_url("  "), "");
-        let url = "https://github.com/log2c/soarA/releases/download/v1.2.3/SoarA-macos-release.zip";
+        let url = "https://github.com/log2c/soarA/releases/download/v1.2.3/SoarA-windows-ratatui-release-v1.2.3-x86_64.zip";
         assert_eq!(accelerated_url(url), format!("{ACCELERATION_PREFIX}{url}"));
         assert_eq!(accelerated_url(&accelerated_url(url)), accelerated_url(url));
         assert_eq!(
             accelerated_url(&accelerated_url(url).to_uppercase()).to_lowercase(),
             accelerated_url(url).to_lowercase()
         );
+    }
+
+    #[test]
+    fn selects_exact_platform_architecture_and_ui_variant() {
         let release = ReleaseInfo {
             assets: [
-                "SoarA-windows-release-v0.0.7.zip",
-                "SoarA-windows-release-v0.0.7.exe",
-                "SoarA-windows-release-v0.0.7.msi",
-                "SoarA-macos-release-arm64.zip",
-                "SoarA-macos-release-x86_64.zip",
-                "SoarA-macos-arm64.dmg",
-                "SoarA-macos-x86_64.dmg",
-                "SoarA-macos-arm64.pkg",
-                "SoarA-macos-arm64.sha256",
-                "SoarA-linux-release-v0.0.7-x86_64.zip",
+                "SoarA-windows-gpui-kit-release-v1.2.3-x86_64.zip",
+                "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip",
+                "SoarA-windows-gpui-kit-release-v1.2.3-arm64.zip",
+                "SoarA-linux-gpui-kit-release-v1.2.3-x86_64.zip",
+                "SoarA-macos-gpui-kit-release-v1.2.3-x86_64.zip",
+                "SoarA-windows-gpui-kit-release-v1.2.3-x86_64.sha256.zip",
             ]
             .into_iter()
             .map(|name| ReleaseAsset {
                 name: name.into(),
-                browser_download_url: url.into(),
+                browser_download_url:
+                    "https://github.com/log2c/soarA/releases/download/v1.2.3/update.zip".into(),
                 size: 0,
             })
             .collect(),
@@ -1064,39 +1079,170 @@ mod tests {
         };
         assert_eq!(
             release
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
+                .unwrap()
+                .name,
+            "SoarA-windows-gpui-kit-release-v1.2.3-x86_64.zip"
+        );
+        assert_eq!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::Ratatui
+                )
+                .unwrap()
+                .name,
+            "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip"
+        );
+        assert_eq!(
+            release
                 .asset_for(DesktopPlatform::Windows, Architecture::X86_64)
                 .unwrap()
                 .name,
-            "SoarA-windows-release-v0.0.7.zip"
-        );
-        assert_eq!(
-            release
-                .asset_for(DesktopPlatform::MacOs, Architecture::Arm64)
-                .unwrap()
-                .name,
-            "SoarA-macos-release-arm64.zip"
-        );
-        assert_eq!(
-            release
-                .asset_for(DesktopPlatform::MacOs, Architecture::X86_64)
-                .unwrap()
-                .name,
-            "SoarA-macos-release-x86_64.zip"
-        );
-        assert_eq!(
-            release
-                .asset_for(DesktopPlatform::Linux, Architecture::X86_64)
-                .unwrap()
-                .name,
-            "SoarA-linux-release-v0.0.7-x86_64.zip"
+            "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip"
         );
         assert!(
             release
-                .asset_for(DesktopPlatform::Linux, Architecture::Arm64)
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::Arm64,
+                    UiVariant::GpuiKit
+                )
+                .is_some()
+        );
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Linux,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
+                .is_none()
+        );
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::MacOs,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
+                .is_some()
+        );
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86,
+                    UiVariant::GpuiKit
+                )
+                .is_none()
+        );
+        let wrong_os = ReleaseInfo {
+            assets: vec![ReleaseAsset {
+                name: "SoarA-macos-gpui-kit-release-v1.2.3-x86_64.zip".into(),
+                browser_download_url:
+                    "https://github.com/log2c/soarA/releases/download/v1.2.3/update.zip".into(),
+                size: 0,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            wrong_os
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
                 .is_none()
         );
         assert!(validate_asset_name("../../evil").is_err());
         assert!(validate_asset_name("C:\\evil.zip").is_err());
+    }
+
+    #[test]
+    fn does_not_fall_back_to_another_ui_variant() {
+        let release = ReleaseInfo {
+            assets: vec![ReleaseAsset {
+                name: "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip".into(),
+                browser_download_url:
+                    "https://github.com/log2c/soarA/releases/download/v1.2.3/update.zip".into(),
+                size: 0,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
+                .is_none()
+        );
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::Ratatui
+                )
+                .is_some()
+        );
+
+        let unmarked = ReleaseInfo {
+            assets: vec![ReleaseAsset {
+                name: "SoarA-windows-release-v1.2.3-x86_64.zip".into(),
+                browser_download_url:
+                    "https://github.com/log2c/soarA/releases/download/v1.2.3/update.zip".into(),
+                size: 0,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            unmarked
+                .asset_for_variant(
+                    DesktopPlatform::Windows,
+                    Architecture::X86_64,
+                    UiVariant::Ratatui
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn linux_ratatui_only_asset_never_matches_gpui_kit() {
+        let release = ReleaseInfo {
+            assets: vec![ReleaseAsset {
+                name: "SoarA-linux-ratatui-release-v1.2.3-x86_64.zip".into(),
+                browser_download_url:
+                    "https://github.com/log2c/soarA/releases/download/v1.2.3/update.zip".into(),
+                size: 0,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Linux,
+                    Architecture::X86_64,
+                    UiVariant::Ratatui
+                )
+                .is_some()
+        );
+        assert!(
+            release
+                .asset_for_variant(
+                    DesktopPlatform::Linux,
+                    Architecture::X86_64,
+                    UiVariant::GpuiKit
+                )
+                .is_none()
+        );
     }
 
     #[test]

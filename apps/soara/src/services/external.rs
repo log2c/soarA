@@ -108,12 +108,20 @@ impl Services {
         let Some(release) = release else {
             return Ok(None);
         };
-        let asset = release.platform_asset().cloned().ok_or_else(|| {
-            ServiceError::new(format!(
-                "版本 {} 尚未发布适用于当前系统和架构的更新包",
-                release.tag_name
-            ))
-        })?;
+        #[cfg(feature = "ui-gpui-kit")]
+        let ui_variant = updater::UiVariant::GpuiKit;
+        #[cfg(not(feature = "ui-gpui-kit"))]
+        let ui_variant = updater::UiVariant::Ratatui;
+        let asset = release
+            .platform_asset_for(ui_variant)
+            .cloned()
+            .ok_or_else(|| {
+                ServiceError::new(format!(
+                    "版本 {} 尚未发布适用于当前系统、架构和 {} UI 的更新包",
+                    release.tag_name,
+                    ui_variant.archive_name()
+                ))
+            })?;
         let result = UpdateRelease {
             version: release.tag_name.clone(),
             notes: release.body,

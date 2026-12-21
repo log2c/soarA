@@ -575,7 +575,7 @@ impl Runtime {
             },
         };
         self.state.floating_style = presentation::floating_style(&self.config);
-        self.state.committed_settings = settings::sections_with_network_interfaces(
+        self.state.committed_settings = settings::committed_sections_with_network_interfaces(
             &self.config,
             &self.network_interfaces,
             self.network_interface_error.as_deref(),

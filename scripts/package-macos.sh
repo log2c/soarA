@@ -3,16 +3,47 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CPU_ARCH="${1:-$(uname -m)}"
+if [[ $# -gt 0 ]]; then
+  CPU_ARCH="$1"
+  shift
+else
+  CPU_ARCH="$(uname -m)"
+fi
+VARIANT=ratatui
+VARIANT_SET=0
+NO_BUILD=0
+for ARGUMENT in "$@"; do
+  case "$ARGUMENT" in
+    ratatui|gpui-kit)
+      [[ "$VARIANT_SET" -eq 0 ]] || { printf 'Specify the UI variant only once.\n' >&2; exit 2; }
+      VARIANT="$ARGUMENT"
+      VARIANT_SET=1
+      ;;
+    --no-build)
+      [[ "$NO_BUILD" -eq 0 ]] || { printf 'Specify --no-build only once.\n' >&2; exit 2; }
+      NO_BUILD=1
+      ;;
+    *) printf 'Usage: package-macos.sh [arm64|x86_64] [ratatui|gpui-kit] [--no-build]\n' >&2; exit 2 ;;
+  esac
+done
 case "$CPU_ARCH" in
   arm64|aarch64) CPU_ARCH=arm64; RUST_TARGET=aarch64-apple-darwin ;;
   x86_64|amd64) CPU_ARCH=x86_64; RUST_TARGET=x86_64-apple-darwin ;;
   *) printf 'Use arm64 or x86_64.\n' >&2; exit 2 ;;
 esac
-WORKSPACE_VERSION="$(python3 -I -c 'import pathlib,re,sys;print(re.search(r"(?m)^version = \"([^\"]+)\"",pathlib.Path(sys.argv[1]).read_text()).group(1))' "$PROJECT_ROOT/Cargo.toml")"
-if [[ "${2:-}" != --no-build ]]; then
-  cargo build --manifest-path "$PROJECT_ROOT/Cargo.toml" --release -p soara --locked --target "$RUST_TARGET"
+if [[ "$VARIANT" == gpui-kit && "$CPU_ARCH" != arm64 ]]; then
+  printf 'GPUI Kit macOS packages are supported only on arm64.\n' >&2
+  exit 2
 fi
+WORKSPACE_VERSION="$(python3 -I -c 'import pathlib,re,sys;print(re.search(r"(?m)^version = \"([^\"]+)\"",pathlib.Path(sys.argv[1]).read_text()).group(1))' "$PROJECT_ROOT/Cargo.toml")"
+CARGO_BUILD_ARGS=(--manifest-path "$PROJECT_ROOT/Cargo.toml" --release -p soara --locked --target "$RUST_TARGET")
+if [[ "$VARIANT" == gpui-kit ]]; then
+  CARGO_BUILD_ARGS+=(--no-default-features --features ui-gpui-kit)
+fi
+if [[ "$NO_BUILD" -eq 0 ]]; then
+  cargo build "${CARGO_BUILD_ARGS[@]}"
+fi
+
 EXECUTABLE="$PROJECT_ROOT/target/$RUST_TARGET/release/soara"
 if [[ ! -x "$EXECUTABLE" && "$CPU_ARCH" == "$(uname -m)" && -x "$PROJECT_ROOT/target/release/soara" ]]; then
   EXECUTABLE="$PROJECT_ROOT/target/release/soara"
@@ -24,14 +55,15 @@ STAGING_DIR="$(mktemp -d "$PACKAGE_ROOT/macos-$CPU_ARCH-XXXXXX")"
 BUNDLE="$STAGING_DIR/SoarA.app"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 # current_exe() must remain a real binary inside the bundle: it is copied as
-# the detached update helper. The updater restarts Contents/MacOS/SoarA,
-# so that fixed path must also open Terminal when launched without a TTY.
+# the detached update helper. The updater restarts Contents/MacOS/SoarA; that
+# launcher routes Ratatui to Terminal and starts GPUI Kit directly.
 cp "$EXECUTABLE" "$BUNDLE/Contents/MacOS/soara-bin"
-python3 -I - "$BUNDLE/Contents/MacOS/SoarA" <<'PY'
+python3 -I - "$BUNDLE/Contents/MacOS/SoarA" "$VARIANT" <<'PY'
 import pathlib, sys
-pathlib.Path(sys.argv[1]).write_text(r'''#!/bin/bash
+script = r'''#!/bin/bash
 set -euo pipefail
 BINARY="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/soara-bin"
+APP_VARIANT='__VARIANT__'
 
 # Helpers and noninteractive CLI operations must never open Terminal.
 if [[ "${1:-}" == --apply-update ]]; then
@@ -42,6 +74,11 @@ for argument in "$@"; do
     --help|-h|--check|--import-legacy) exec "$BINARY" "$@" ;;
   esac
 done
+
+# GPUI Kit is an app UI and launches directly; Ratatui needs a terminal.
+if [[ "$APP_VARIANT" == gpui-kit ]]; then
+  exec "$BINARY" "$@"
+fi
 if [[ -t 0 && -t 1 ]]; then
   exec "$BINARY" "$@"
 fi
@@ -61,7 +98,8 @@ on run argv
     end tell
 end run
 APPLESCRIPT
-''')
+'''
+pathlib.Path(sys.argv[1]).write_text(script.replace('__VARIANT__', sys.argv[2]))
 PY
 chmod 755 "$BUNDLE/Contents/MacOS/SoarA" "$BUNDLE/Contents/MacOS/soara-bin"
 cp "$PROJECT_ROOT/LICENSE" "$BUNDLE/Contents/Resources/LICENSE"
@@ -75,7 +113,7 @@ for ICON_SIZE in 16 32 128 256 512; do
 iconutil -c icns "$ICONSET" -o "$BUNDLE/Contents/Resources/SoarA.icns"
 SEMANTIC_VERSION="${WORKSPACE_VERSION%%-*}"
 BUILD_VERSION="${SOARA_BUILD_NUMBER:-7}"
-python3 -I - "$BUNDLE/Contents/Info.plist" "$SEMANTIC_VERSION" "$BUILD_VERSION" "$WORKSPACE_VERSION" <<'PY'
+python3 -I - "$BUNDLE/Contents/Info.plist" "$SEMANTIC_VERSION" "$BUILD_VERSION" "$WORKSPACE_VERSION" "$VARIANT" <<'PY'
 import plistlib,sys
 metadata = {
     'CFBundleDevelopmentRegion':'en', 'CFBundleExecutable':'SoarA',
@@ -85,6 +123,13 @@ metadata = {
     'SoarAVersion':sys.argv[4], 'CFBundleIconFile':'SoarA.icns',
     'LSMinimumSystemVersion':'12.0',
 }
+if sys.argv[5] == 'gpui-kit':
+    # GPUI Kit is a tray-first desktop app. LSUIElement keeps a floating-only
+    # launch out of the Dock; the UI switches to Regular while a normal window is visible.
+    metadata.update({
+        'LSUIElement':True, 'NSHighResolutionCapable':True,
+        'NSPrincipalClass':'NSApplication',
+    })
 with open(sys.argv[1], 'wb') as stream:
     plistlib.dump(metadata,stream)
 PY
@@ -94,7 +139,7 @@ codesign --force --sign - "$BUNDLE"
 codesign --verify --deep --strict "$BUNDLE"
 RELEASE_LABEL="${SOARA_TAG:-v${WORKSPACE_VERSION}}"
 RELEASE_LABEL="${RELEASE_LABEL//\//-}"
-ARCHIVE="$PACKAGE_ROOT/SoarA-macos-release-$RELEASE_LABEL-$CPU_ARCH.zip"
+ARCHIVE="$PACKAGE_ROOT/SoarA-macos-$VARIANT-release-$RELEASE_LABEL-$CPU_ARCH.zip"
 if [[ -e "$ARCHIVE" ]]; then
   printf 'Archive exists: %s. Move it before packaging again.\n' "$ARCHIVE" >&2
   exit 1

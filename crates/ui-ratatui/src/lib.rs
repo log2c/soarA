@@ -3267,24 +3267,25 @@ fn disguise_prompt() -> String {
     let host = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .ok()
-        .or_else(|| {
-            #[cfg(target_os = "macos")]
-            {
-                Command::new("scutil")
-                    .args(["--get", "ComputerName"])
-                    .output()
-                    .ok()
-                    .filter(|output| output.status.success())
-                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                    .filter(|name| !name.is_empty())
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                None
-            }
-        })
+        .or_else(computer_name_fallback)
         .unwrap_or_else(|| "localhost".into());
     format!("{user}@{host}:~$ ")
+}
+
+#[cfg(target_os = "macos")]
+fn computer_name_fallback() -> Option<String> {
+    Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn computer_name_fallback() -> Option<String> {
+    None
 }
 
 fn system_process_lines() -> Vec<String> {

@@ -11,10 +11,17 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod capture;
 pub mod crash;
 pub mod error;
+pub mod hotkey;
 pub mod instance;
+pub mod modifiers;
 pub mod network;
 pub mod system;
+pub mod threading;
+pub mod tray;
+pub mod window;
 
 pub use error::{Error, Result};
+pub use raw_window_handle;

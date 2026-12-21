@@ -6,15 +6,17 @@ REPO="${SOARA_REPO:-log2c/soarA}"
 TAG="${SOARA_VERSION:-}"
 ARCHIVE=""
 PREFIX=""
+VARIANT="ratatui"
 usage() {
   cat <<'EOF'
-用法: install.sh [--tag <vX.Y.Z>] [--from <ZIP 路径>] [--prefix <命令目录>]
+用法: install.sh [--tag <vX.Y.Z>] [--variant ratatui|gpui-kit] [--from <ZIP 路径>] [--prefix <命令目录>]
 
-默认从 GitHub Releases 下载当前系统对应的发布包：
+默认从 GitHub Releases 下载当前系统对应的 Ratatui 发布包：
   macOS:  SoarA.app 安装到 ~/Applications/SoarA.app，并创建 soara 命令
   Linux:  SoarA/ 安装到 ~/.local/share/soarA/SoarA，并创建 soara 命令
 
 --tag      指定发布标签（默认取最新发布）
+--variant  选择 ratatui 或 gpui-kit（默认 ratatui；gpui-kit 仅支持 macOS arm64）
 --from     使用本地 ZIP 包安装，不访问网络
 --prefix   指定存放 soara 命令的目录（默认选择 PATH 中可写目录）
 EOF
@@ -30,6 +32,9 @@ while [[ $# -gt 0 ]]; do
     --from)
       [[ $# -ge 2 ]] || die "--from 需要 ZIP 路径"
       ARCHIVE="$2"; shift 2 ;;
+    --variant)
+      [[ $# -ge 2 ]] || die "--variant 需要 ratatui 或 gpui-kit"
+      VARIANT="$2"; shift 2 ;;
     --prefix)
       [[ $# -ge 2 ]] || die "--prefix 需要目录"
       PREFIX="$2"; shift 2 ;;
@@ -39,6 +44,7 @@ while [[ $# -gt 0 ]]; do
       die "未知参数: $1" ;;
   esac
 done
+[[ "$VARIANT" == ratatui || "$VARIANT" == gpui-kit ]] || die "--variant 必须是 ratatui 或 gpui-kit"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -59,6 +65,7 @@ case "$OS" in
     ;;
   *) die "仅支持 macOS 与 Linux（检测到 $OS）" ;;
 esac
+[[ "$VARIANT" != gpui-kit || "$PLATFORM" == macos ]] || die "GPUI Kit 安装包仅支持 macOS arm64；Linux 请使用 --variant ratatui"
 
 command -v curl >/dev/null 2>&1 || die "需要 curl"
 if [[ "$PLATFORM" == macos ]]; then
@@ -79,7 +86,7 @@ if [[ -z "$ARCHIVE" ]]; then
     TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$releases_json" | head -n1)"
   fi
   [[ -n "$TAG" ]] || die "未找到可用的发布版本"
-  ASSET="SoarA-${PLATFORM}-release-${TAG}-${ASSET_ARCH}.zip"
+  ASSET="SoarA-${PLATFORM}-${VARIANT}-release-${TAG}-${ASSET_ARCH}.zip"
   URL="https://github.com/$REPO/releases/download/$TAG/$ASSET"
   ARCHIVE="$WORK/$ASSET"
   printf '下载 %s\n' "$URL"

@@ -6,13 +6,19 @@ rust-version.workspace = true
 license-file = "../../LICENSE"
 default-run = "soara"
 
+[features]
+default = ["ui-ratatui"]
+ui-ratatui = ["dep:soara-ui-ratatui"]
+ui-gpui-kit = ["dep:soara-ui-gpui-kit"]
+
 [dependencies]
 soara-domain.workspace = true
 soara-application.workspace = true
 soara-tdx.workspace = true
 soara-infrastructure.workspace = true
 soara-platform.workspace = true
-soara-ui-ratatui.workspace = true
+soara-ui-ratatui = { workspace = true, optional = true }
+soara-ui-gpui-kit = { workspace = true, optional = true }
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

@@ -29,7 +29,7 @@ cp "$PROJECT_ROOT/crates/tdx/LICENSE" "$BUNDLE/gotdx-LICENSE.txt"
 cp "$PROJECT_ROOT/README.md" "$BUNDLE/README.md"
 RELEASE_LABEL="${SOARA_TAG:-v${WORKSPACE_VERSION}}"
 RELEASE_LABEL="${RELEASE_LABEL//\//-}"
-ARCHIVE="$PACKAGE_ROOT/SoarA-linux-release-$RELEASE_LABEL-$CPU_ARCH.zip"
+ARCHIVE="$PACKAGE_ROOT/SoarA-linux-ratatui-release-$RELEASE_LABEL-$CPU_ARCH.zip"
 if [[ -e "$ARCHIVE" ]]; then
   printf 'Archive exists: %s. Move it before packaging again.\n' "$ARCHIVE" >&2
   exit 1

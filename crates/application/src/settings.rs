@@ -391,6 +391,69 @@ fn default_terminal_width(column: QuoteColumn) -> i32 {
     }
 }
 
+pub(crate) fn committed_sections_with_network_interfaces(
+    config: &Config,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+) -> Vec<SettingsSection> {
+    let mut sections = sections_with_network_interfaces(config, interfaces, interface_error);
+    let value = serde_json::to_value(config).unwrap_or_default();
+    let existing: std::collections::BTreeSet<String> = sections
+        .iter()
+        .flat_map(|section| section.fields.iter().map(|field| field.key.clone()))
+        .collect();
+    const EXTRA_KEYS: &[&str] = &[
+        "appearance.blink_reminder_enabled",
+        "appearance.tray_tooltip_enabled",
+        "appearance.tray_icon_path",
+        "chart.market_breadth_enabled",
+        "watch.all_group_show_ungrouped_only",
+        "interaction.hotkey",
+        "interaction.market_breadth_hotkey",
+        "interaction.group_switch_hotkey_prefix",
+        "interaction.privacy_hotkey",
+        "interaction.peek_hotkey",
+    ];
+    let mut fields = Vec::new();
+    for key in EXTRA_KEYS {
+        if existing.contains(*key) {
+            continue;
+        }
+        let Some((group, leaf)) = key.split_once('.') else {
+            continue;
+        };
+        let Some(current) = value
+            .get(group)
+            .and_then(Value::as_object)
+            .and_then(|object| object.get(leaf))
+            .cloned()
+        else {
+            continue;
+        };
+        let kind = if current.is_boolean() {
+            FieldKind::Bool
+        } else {
+            FieldKind::Text
+        };
+        fields.push(SettingField {
+            key: (*key).to_owned(),
+            label: (*key).to_owned(),
+            help: String::new(),
+            value: current,
+            kind,
+            enabled: true,
+        });
+    }
+    if !fields.is_empty() {
+        sections.push(SettingsSection {
+            id: "__committed".into(),
+            title: "__committed".into(),
+            fields,
+        });
+    }
+    sections
+}
+
 fn is_hidden_field(field: &str) -> bool {
     matches!(
         field,
