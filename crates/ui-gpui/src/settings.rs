@@ -628,41 +628,12 @@ impl AppView {
                                     .child("合并到当前自选并保留源文件与已有自选；导入前请等待保存、加载或同步完成。"),
                             )
                             .child(
-                                div()
-                                    .h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Input::new(&self.legacy_import_path)
-                                                .accessibility_id("legacy-import-path")
-                                                .small(),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("about-import-legacy")
-                                            .label("导入")
-                                            .small()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let path = this
-                                                    .legacy_import_path
-                                                    .read(cx)
-                                                    .value()
-                                                    .trim()
-                                                    .trim_matches('"')
-                                                    .to_owned();
-                                                if path.is_empty() {
-                                                    return;
-                                                }
-                                                this.command(UiCommand::ImportLegacyWatchlist {
-                                                    path,
-                                                });
-                                                this.legacy_import_path.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx)
-                                                });
-                                                cx.notify();
-                                            })),
-                                    ),
+                                Button::new("about-import-legacy")
+                                    .label("选择旧版 data.yaml 并导入…")
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose_legacy_import_file(cx);
+                                    })),
                             ),
                     )
             }

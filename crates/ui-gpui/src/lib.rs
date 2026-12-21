@@ -106,7 +106,6 @@ struct AppView {
     search: Entity<InputState>,
     watchlist_filter: Entity<InputState>,
     new_group: Entity<InputState>,
-    legacy_import_path: Entity<InputState>,
     market_tab: usize,
     /// 点击刷新后开始旋转的时刻；None 表示没有进行中的手动刷新。
     refresh_spin: Option<Instant>,
@@ -156,8 +155,6 @@ impl AppView {
             }
         });
         let new_group = cx.new(|cx| InputState::new(window, cx).placeholder("新分组名称"));
-        let legacy_import_path =
-            cx.new(|cx| InputState::new(window, cx).placeholder("旧版 data.yaml 文件路径"));
         let group_member_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前组代码或名称"));
         let group_search_subscription =
@@ -242,7 +239,6 @@ impl AppView {
             search,
             watchlist_filter,
             new_group,
-            legacy_import_path,
             market_tab: 0,
             refresh_spin: None,
             refresh_spin_loading_seen: false,
@@ -466,6 +462,33 @@ impl AppView {
 
     fn command(&self, command: UiCommand) {
         components::send(&self.bridge, command);
+    }
+
+    fn choose_legacy_import_file(&self, cx: &mut Context<Self>) {
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择旧版 data.yaml 文件".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            match response.await {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.update(cx, |this, _| {
+                            this.command(UiCommand::ImportLegacyWatchlist {
+                                path: path.to_string_lossy().into_owned(),
+                            });
+                        })?;
+                    }
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "legacy import file picker failed"),
+                Err(error) => tracing::warn!(%error, "legacy import file picker was cancelled"),
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
     }
 
     fn observe_window_bounds(
