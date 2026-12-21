@@ -177,6 +177,7 @@ fn reset_action_section(
         return None;
     }
     match section.id.as_str() {
+        "ui" => Some("ui"),
         "style" => Some("style"),
         "list" => Some("list"),
         "chart" => Some("chart"),
@@ -1743,7 +1744,7 @@ fn page_item_count(snapshot: &AppSnapshot, page: Page, section: usize) -> usize 
                     + if section.id == "sync" {
                         SYNC_ACTIONS.len()
                     } else if section.id == "update"
-                        || matches!(section.id.as_str(), "style" | "list" | "chart")
+                        || matches!(section.id.as_str(), "ui" | "style" | "list" | "chart")
                     {
                         1
                     } else {
@@ -2331,32 +2332,47 @@ fn draw_settings(
     let fields = section.map(|s| s.fields.as_slice()).unwrap_or_default();
     let is_sync = section.is_some_and(|section| section.id == "sync");
     let is_update = section.is_some_and(|section| section.id == "update");
-    let is_style_reset =
-        section.is_some_and(|section| matches!(section.id.as_str(), "style" | "list" | "chart"));
-    let mut rows: Vec<Row> = fields
-        .iter()
-        .enumerate()
-        .map(|(index, field)| {
-            let marker = if index == selected { "›" } else { " " };
-            let value = if index == selected {
-                editing
-                    .map(|editor| editor_display(editor, field))
-                    .unwrap_or_else(|| setting_display_value(field, option_focus))
-            } else {
-                setting_display_value(field, 0)
-            };
-            let state = if index == selected {
-                Style::default().add_modifier(Modifier::REVERSED)
-            } else if !field.enabled {
-                theme.text(theme.muted)
-            } else {
-                Style::default()
-            };
-            Row::new(vec![format!("{marker} {}", field.label), value]).style(state)
-        })
-        .collect();
+    let is_style_reset = section
+        .is_some_and(|section| matches!(section.id.as_str(), "ui" | "style" | "list" | "chart"));
+    let mut rows: Vec<Row> = Vec::new();
+    let mut row_targets: Vec<usize> = Vec::new();
+    let mut selected_row = 0_usize;
+    let mut last_category: Option<&str> = None;
+    for (index, field) in fields.iter().enumerate() {
+        if !field.category.is_empty() && last_category != Some(field.category.as_str()) {
+            last_category = Some(field.category.as_str());
+            rows.push(
+                Row::new(vec![format!("── {} ──", field.category), String::new()])
+                    .style(Style::default().add_modifier(Modifier::BOLD)),
+            );
+            row_targets.push(index);
+        }
+        if index == selected {
+            selected_row = rows.len();
+        }
+        let marker = if index == selected { "›" } else { " " };
+        let value = if index == selected {
+            editing
+                .map(|editor| editor_display(editor, field))
+                .unwrap_or_else(|| setting_display_value(field, option_focus))
+        } else {
+            setting_display_value(field, 0)
+        };
+        let state = if index == selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else if !field.enabled {
+            theme.text(theme.muted)
+        } else {
+            Style::default()
+        };
+        rows.push(Row::new(vec![format!("{marker} {}", field.label), value]).style(state));
+        row_targets.push(index);
+    }
     if is_style_reset {
         let index = fields.len();
+        if index == selected {
+            selected_row = rows.len();
+        }
         let marker = if index == selected { "›" } else { " " };
         let state = if index == selected {
             Style::default().add_modifier(Modifier::REVERSED)
@@ -2370,9 +2386,13 @@ fn draw_settings(
             ])
             .style(state),
         );
+        row_targets.push(index);
     }
     if is_update {
         let index = fields.len();
+        if index == selected {
+            selected_row = rows.len();
+        }
         let marker = if index == selected { "›" } else { " " };
         let state = if index == selected {
             Style::default().add_modifier(Modifier::REVERSED)
@@ -2386,10 +2406,14 @@ fn draw_settings(
             ])
             .style(state),
         );
+        row_targets.push(index);
     }
     if is_sync {
         for (action_index, (label, key, choice)) in SYNC_ACTIONS.iter().enumerate() {
             let index = fields.len() + action_index;
+            if index == selected {
+                selected_row = rows.len();
+            }
             let marker = if index == selected { "›" } else { " " };
             let state = if index == selected {
                 Style::default().add_modifier(Modifier::REVERSED)
@@ -2406,6 +2430,7 @@ fn draw_settings(
                 ])
                 .style(state),
             );
+            row_targets.push(index);
         }
     }
     let row_count = rows.len();
@@ -2417,7 +2442,7 @@ fn draw_settings(
     .block(Block::default().borders(Borders::ALL));
     let mut table_state = TableState::default();
     if row_count > 0 {
-        table_state.select(Some(selected.min(row_count - 1)));
+        table_state.select(Some(selected_row.min(row_count - 1)));
     }
     let table_area = if let Some(field) = fields.get(selected)
         && matches!(
@@ -2443,7 +2468,7 @@ fn draw_settings(
         1,
         table_state.offset(),
         row_count,
-        ClickAction::SettingsRow,
+        |row| ClickAction::SettingsRow(row_targets.get(row).copied().unwrap_or(0)),
     );
     let hint = if let Some(field) = fields.get(selected) {
         let control = if field.key == "appearance.terminal_visible_columns" {
@@ -4513,6 +4538,7 @@ mod tests {
                             ],
                         },
                         enabled: true,
+                        category: String::new(),
                     }],
                 }],
                 ..Default::default()
@@ -5027,6 +5053,7 @@ mod tests {
                 value: json!(""),
                 kind: FieldKind::Text,
                 enabled: true,
+                category: String::new(),
             }],
         }];
         let (bridge, mut commands, _) = UiBridge::channel(snapshot.clone(), 8);
@@ -5740,6 +5767,7 @@ mod tests {
                 value: json!([1, 2, 3, 4, 9, 7]),
                 kind: FieldKind::MultiChoice { options },
                 enabled: true,
+                category: String::new(),
             }],
         }];
         let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);
@@ -6096,6 +6124,7 @@ mod tests {
                     value: json!(false),
                     kind: FieldKind::Bool,
                     enabled: true,
+                    category: String::new(),
                 },
                 SettingField {
                     key: "update.auto_check_updates".into(),
@@ -6104,6 +6133,7 @@ mod tests {
                     value: json!(true),
                     kind: FieldKind::Bool,
                     enabled: true,
+                    category: String::new(),
                 },
             ],
         }];
@@ -6170,6 +6200,7 @@ mod tests {
                     step: 1.,
                 },
                 enabled: true,
+                category: String::new(),
             }],
         }];
         let (bridge, mut commands, _publisher) = UiBridge::channel(snapshot.clone(), 8);

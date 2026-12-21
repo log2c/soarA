@@ -31,6 +31,8 @@ pub struct ApplicationOptions {
     pub disable_cloud_sync: bool,
     pub show_settings: bool,
     pub show_market: bool,
+    /// Which UI surface's settings groups/fields should be presented.
+    pub settings_surface: SettingsSurface,
 }
 
 pub struct Application {
@@ -286,6 +288,7 @@ fn log_service_failure<T>(operation: &'static str, result: &ServiceResult<T>) {
 struct Runtime {
     services: Arc<dyn AppServices>,
     options: ApplicationOptions,
+    settings_surface: SettingsSurface,
     snapshots: watch::Sender<Arc<AppSnapshot>>,
     state: AppSnapshot,
     events: mpsc::Sender<Event>,
@@ -394,9 +397,11 @@ impl Runtime {
         let past = now - Duration::from_secs(3600);
         let config = Config::default();
         let offline = options.offline;
+        let settings_surface = options.settings_surface;
         Self {
             services,
             options,
+            settings_surface,
             snapshots,
             state: AppSnapshot::default(),
             config: config.clone(),
@@ -575,10 +580,11 @@ impl Runtime {
             },
         };
         self.state.floating_style = presentation::floating_style(&self.config);
-        self.state.committed_settings = settings::committed_sections_with_network_interfaces(
+        self.state.committed_settings = settings::committed_sections_with_surface(
             &self.config,
             &self.network_interfaces,
             self.network_interface_error.as_deref(),
+            self.settings_surface,
         );
         self.state.floating_rect = presentation::rect(self.config.appearance.window_rect);
         self.state.floating_display = self.config.appearance.window_rect_display.clone();
@@ -594,10 +600,11 @@ impl Runtime {
         self.state.chart.style = presentation::chart_style(&self.config);
         self.state.hover_chart.style = self.state.chart.style.clone();
         self.refresh_chart_names();
-        self.state.settings.sections = settings::sections_with_network_interfaces(
+        self.state.settings.sections = settings::sections_with_surface(
             &self.draft,
             &self.network_interfaces,
             self.network_interface_error.as_deref(),
+            self.settings_surface,
         );
         self.state.settings.alert_rules = self.draft.alert_rules.clone();
         self.state.alert_events = self.alerts.events().cloned().collect();
@@ -1110,10 +1117,15 @@ impl Runtime {
                 self.finish_settings_close();
             }
             UiCommand::ResetSettingsSection { section } => {
-                if matches!(section.as_str(), "style" | "list" | "chart") {
-                    settings::reset_section_defaults(&mut self.draft, &section);
-                    self.invalid_settings
-                        .retain(|key, _| !settings::is_reset_section_field(key, &section));
+                if matches!(section.as_str(), "ui" | "chart") {
+                    settings::reset_section_defaults(
+                        &mut self.draft,
+                        &section,
+                        self.settings_surface,
+                    );
+                    self.invalid_settings.retain(|key, _| {
+                        !settings::is_reset_section_field(key, &section, self.settings_surface)
+                    });
                     self.draft_revision = self.draft_revision.wrapping_add(1);
                     self.settings_notice("设置已恢复默认值".into(), false);
                     self.schedule_settings_save();

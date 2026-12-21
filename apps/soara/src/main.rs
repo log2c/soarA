@@ -13,9 +13,14 @@ mod services;
 mod startup_diagnostics;
 
 use anyhow::{Context, Result};
-use soara_application::{Application, ApplicationOptions};
+use soara_application::{Application, ApplicationOptions, ui::SettingsSurface};
 use startup_diagnostics::StartupDiagnostics;
 use std::{ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
+
+#[cfg(feature = "ui-ratatui")]
+const SETTINGS_SURFACE: SettingsSurface = SettingsSurface::Ratatui;
+#[cfg(feature = "ui-gpui-kit")]
+const SETTINGS_SURFACE: SettingsSurface = SettingsSurface::GpuiKit;
 
 fn main() -> Result<()> {
     let raw_arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -74,6 +79,7 @@ fn main() -> Result<()> {
             || arguments.iter().any(|arg| arg == "--no-cloud-sync"),
         show_settings: arguments.iter().any(|arg| arg == "--settings"),
         show_market: arguments.iter().any(|arg| arg == "--market"),
+        settings_surface: SETTINGS_SURFACE,
     };
     let result = services::Services::with_resources(
         paths,

@@ -1633,6 +1633,8 @@ mod privacy_tests {
                 value,
                 kind: FieldKind::Text,
                 enabled: true,
+
+                category: String::new(),
             }],
             ..Default::default()
         }

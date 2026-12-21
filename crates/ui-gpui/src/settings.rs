@@ -18,7 +18,62 @@ use serde_json::{Value, json};
 use soara_application::ui::WindowKind;
 use soara_application::ui::*;
 
+const COLUMN_TITLES: [&str; 10] = [
+    "代码",
+    "名称",
+    "价格",
+    "涨跌幅",
+    "涨跌额",
+    "指标",
+    "成本",
+    "成本收益",
+    "回本涨幅",
+    "涨速",
+];
 const COST_SORT_COLUMN: usize = 6;
+
+#[derive(Clone, Copy)]
+enum WatchOrder {
+    First,
+    Up,
+    Down,
+    Last,
+}
+
+impl WatchOrder {
+    fn delta(self) -> i32 {
+        match self {
+            Self::First => i32::MIN,
+            Self::Up => -1,
+            Self::Down => 1,
+            Self::Last => i32::MAX,
+        }
+    }
+}
+
+fn reordered_watch_codes(
+    entries: &[WatchEntry],
+    code: &str,
+    order: WatchOrder,
+) -> Option<Vec<String>> {
+    let index = entries.iter().position(|entry| entry.code == code)?;
+    let target = match order {
+        WatchOrder::First => 0,
+        WatchOrder::Last => entries.len().saturating_sub(1),
+        _ => {
+            let delta = order.delta();
+            (index as i64 + i64::from(delta)).clamp(0, entries.len().saturating_sub(1) as i64)
+                as usize
+        }
+    };
+    if index == target {
+        return None;
+    }
+    let mut codes: Vec<_> = entries.iter().map(|entry| entry.code.clone()).collect();
+    let moved = codes.remove(index);
+    codes.insert(target, moved);
+    Some(codes)
+}
 
 fn is_pseudo_group(group: &GroupView) -> bool {
     group.is_all || group.is_other
@@ -594,25 +649,47 @@ impl AppView {
                     )
             }
             _ => {
-                let section_view = view
-                    .sections
-                    .iter()
-                    .find(|section| section.id == self.selected_section)
-                    .cloned();
-                let mut body = div().v_flex().gap_4();
-                if let Some(section_view) = section_view {
-                    body = body.child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(section_view.title),
-                    );
-                    for field in section_view.fields {
-                        if !hidden_internal_field(&field.key) {
-                            body = body.child(self.setting_field(field, window, cx));
+                    let section_view = view
+                        .sections
+                        .iter()
+                        .find(|section| section.id == self.selected_section)
+                        .cloned();
+                    let mut body = div().v_flex().gap_4();
+                    if let Some(section_view) = section_view {
+                        body = body.child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(section_view.title),
+                        );
+                        let mut last_category = String::new();
+                        let mut columns_rendered = false;
+                        for field in section_view.fields {
+                            if field.category != last_category {
+                                last_category = field.category.clone();
+                                if !last_category.is_empty() {
+                                    body = body.child(
+                                        div()
+                                            .pt_2()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(ACCENT))
+                                            .child(last_category.clone()),
+                                    );
+                                }
+                            }
+                            if field.key == "appearance.visible_columns" {
+                                if !columns_rendered {
+                                    body = body.child(self.settings_columns(window, cx));
+                                    columns_rendered = true;
+                                }
+                                continue;
+                            }
+                            if !hidden_internal_field(&field.key) {
+                                body = body.child(self.setting_field(field, window, cx));
+                            }
                         }
-                    }
-                    if matches!(self.selected_section.as_str(), "tdx" | "network") {
+                        if matches!(self.selected_section.as_str(), "tdx" | "network") {
                         // 测速会重建连接，可能要几秒；按钮必须给出点击已受理的反馈，
                         // 否则用户会以为按钮没反应而重复点击。
                         let busy = view.probe_main_pending || view.probe_extended_pending;
@@ -699,7 +776,10 @@ impl AppView {
                                 .child(action_button("sync-download","使用远端",&self.bridge,UiCommand::Sync(SyncChoice::Download)))
                                 .child(action_button("sync-ignore","忽略",&self.bridge,UiCommand::Sync(SyncChoice::Ignore)))));
                     }
-                    if matches!(self.selected_section.as_str(), "style" | "list" | "chart") {
+                    if matches!(
+                        self.selected_section.as_str(),
+                        "ui" | "style" | "list" | "chart"
+                    ) {
                         body = body.child(action_button(
                             "reset-settings-section",
                             "恢复本节默认值",
@@ -1068,11 +1148,18 @@ impl AppView {
         slider
     }
 
-    fn committed_value(&self, key: &str) -> Option<&Value> {
+    fn settings_value(&self, key: &str) -> Option<&Value> {
         self.snapshot
-            .committed_settings
+            .settings
+            .sections
             .iter()
             .flat_map(|section| &section.fields)
+            .chain(
+                self.snapshot
+                    .committed_settings
+                    .iter()
+                    .flat_map(|section| &section.fields),
+            )
             .find(|field| field.key == key)
             .map(|field| &field.value)
     }
@@ -1146,6 +1233,24 @@ impl AppView {
                 code: code.into(),
                 cost: cost_value(&text)?,
             }));
+        } else if let Some(column) = key.strip_prefix("column-max:") {
+            let width = text
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| "最大宽度需要非负整数")?;
+            if width < 0 {
+                return Err("最大宽度需要非负整数".into());
+            }
+            let mut widths = self
+                .settings_value("appearance.column_max_widths")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            widths.insert(column.into(), json!(width));
+            self.command(UiCommand::SetSetting {
+                key: "appearance.column_max_widths".into(),
+                value: Value::Object(widths),
+            });
         } else if key.starts_with("group-name:") {
             let mut groups = self.snapshot.settings.groups.clone();
             if apply_group_rename(&mut groups, key, &text)? {
@@ -1181,6 +1286,12 @@ impl AppView {
     }
     fn flush_settings_inputs(&mut self, scope: InputScope, cx: &mut Context<Self>) -> bool {
         let mut commands = Vec::new();
+        let mut widths = self
+            .settings_value("appearance.column_max_widths")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut widths_changed = false;
         let mut groups = self.snapshot.settings.groups.clone();
         let mut groups_changed = false;
         for (key, input) in &self.inputs {
@@ -1209,6 +1320,16 @@ impl AppView {
                             cost: cost_value(&text)?,
                         }));
                     }
+                } else if let Some(column) = key.strip_prefix("column-max:") {
+                    let width = text
+                        .trim()
+                        .parse::<i32>()
+                        .map_err(|_| "最大宽度需要非负整数")?;
+                    if width < 0 {
+                        return Err("最大宽度需要非负整数".into());
+                    }
+                    widths.insert(column.into(), json!(width));
+                    widths_changed = true;
                 } else if key.starts_with("group-name:") {
                     groups_changed |= apply_group_rename(&mut groups, key, &text)?;
                 } else if let Some(field) = self
@@ -1236,6 +1357,12 @@ impl AppView {
                 self.settings_input_error(key, &error);
                 return false;
             }
+        }
+        if widths_changed {
+            commands.push(UiCommand::SetSetting {
+                key: "appearance.column_max_widths".into(),
+                value: Value::Object(widths),
+            });
         }
         if groups_changed {
             commands.push(self.groups_command(groups));
@@ -1306,6 +1433,119 @@ impl AppView {
                     ),
             )
     }
+    fn settings_columns(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let order: Vec<i32> = self
+            .settings_value("appearance.column_order")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .map(|id| id as i32)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let order = soara_domain::normalized_column_order(&order);
+        let visible = self
+            .settings_value("appearance.visible_columns")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let widths = self
+            .settings_value("appearance.column_max_widths")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut body = div().v_flex().gap_2().py_3().child(
+            div()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("勾选显示，箭头调整顺序；最大宽度 0 表示按内容自动适应。"),
+        );
+        for (position, id) in order.iter().copied().enumerate() {
+            let title = COLUMN_TITLES[id as usize];
+            let key = id.to_string();
+            let checked = visible
+                .get(&key)
+                .and_then(Value::as_bool)
+                .unwrap_or(matches!(id, 1 | 2 | 3 | 9));
+            let mut next_visible = visible.clone();
+            next_visible.insert(key.clone(), json!(!checked));
+            let mut up = order.clone();
+            if position > 0 {
+                up.swap(position, position - 1);
+            }
+            let mut down = order.clone();
+            if position + 1 < order.len() {
+                down.swap(position, position + 1);
+            }
+            let width = widths
+                .get(&key)
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .to_string();
+            let input =
+                self.settings_bound_input(&format!("column-max:{id}"), &width, false, window, cx);
+            let bridge = self.bridge.clone();
+            body = body.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        div().flex_1().child(
+                            Checkbox::new(("column-visible", id as usize))
+                                .label(title)
+                                .checked(checked)
+                                .on_click(move |_, _, _| {
+                                    send(
+                                        &bridge,
+                                        UiCommand::SetSetting {
+                                            key: "appearance.visible_columns".into(),
+                                            value: Value::Object(next_visible.clone()),
+                                        },
+                                    )
+                                }),
+                        ),
+                    )
+                    .child(
+                        action_button(
+                            ("column-up", id as usize),
+                            "↑",
+                            &self.bridge,
+                            UiCommand::SetSetting {
+                                key: "appearance.column_order".into(),
+                                value: json!(up),
+                            },
+                        )
+                        .disabled(position == 0),
+                    )
+                    .child(
+                        action_button(
+                            ("column-down", id as usize),
+                            "↓",
+                            &self.bridge,
+                            UiCommand::SetSetting {
+                                key: "appearance.column_order".into(),
+                                value: json!(down),
+                            },
+                        )
+                        .disabled(position + 1 == order.len()),
+                    )
+                    .child(div().text_xs().text_color(rgb(MUTED)).child("最大宽度"))
+                    .child(
+                        div().w(px(90.)).child(
+                            Input::new(&input)
+                                .accessibility_id(SharedString::from(format!("column-max-{id}")))
+                                .small(),
+                        ),
+                    ),
+            );
+        }
+        body
+    }
+
     fn settings_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use soara_domain::AlertCondition;
         let mut seen = std::collections::BTreeSet::new();
@@ -1896,6 +2136,48 @@ impl AppView {
             let symbol = soara_domain::SecurityId::parse(&entry.code)
                 .map(|security| security.symbol().to_owned())
                 .unwrap_or_else(|_| entry.code.clone());
+            let mut order_buttons = Vec::new();
+            if self.sort_column != COST_SORT_COLUMN {
+                let full_index = original
+                    .iter()
+                    .position(|item| item.code == entry.code)
+                    .unwrap_or(0);
+                for (action, label, order, disabled) in [
+                    (
+                        "watch-order-top",
+                        "置顶",
+                        WatchOrder::First,
+                        full_index == 0,
+                    ),
+                    ("watch-order-up", "↑", WatchOrder::Up, full_index == 0),
+                    (
+                        "watch-order-down",
+                        "↓",
+                        WatchOrder::Down,
+                        full_index + 1 == original.len(),
+                    ),
+                    (
+                        "watch-order-bottom",
+                        "置底",
+                        WatchOrder::Last,
+                        full_index + 1 == original.len(),
+                    ),
+                ] {
+                    let button = match reordered_watch_codes(&original, &entry.code, order) {
+                        Some(codes) if !disabled => action_button(
+                            (action, index),
+                            label,
+                            &self.bridge,
+                            UiCommand::MutateWatchlist(WatchMutation::Reorder(codes)),
+                        ),
+                        _ => Button::new((action, index))
+                            .label(label)
+                            .small()
+                            .disabled(true),
+                    };
+                    order_buttons.push(button);
+                }
+            }
             content = content.child(
                 div()
                     .h_flex()
@@ -1913,6 +2195,7 @@ impl AppView {
                         ),
                     )
                     .child(div().flex_1())
+                    .children(order_buttons)
                     .child(
                         Button::new(("watch-remove", index))
                             .label("删除")
@@ -2620,7 +2903,7 @@ impl AppView {
         });
     }
     fn ungrouped_only(&self) -> bool {
-        self.committed_value("watch.all_group_show_ungrouped_only")
+        self.settings_value("watch.all_group_show_ungrouped_only")
             .and_then(Value::as_bool)
             .unwrap_or(true)
     }
@@ -2959,6 +3242,10 @@ fn input_validation_error(
 ) -> Option<String> {
     if key.starts_with("cost:") {
         return cost_value(text).err();
+    }
+    if key.starts_with("column-max:") {
+        return (!text.trim().parse::<i32>().is_ok_and(|width| width >= 0))
+            .then(|| "最大宽度需要非负整数".into());
     }
     if key.starts_with("group-name:") {
         return apply_group_rename(&mut groups.to_vec(), key, text).err();
