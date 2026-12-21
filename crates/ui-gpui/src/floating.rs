@@ -5,7 +5,7 @@ use gpui_kit::{component::*, *};
 use soara_application::ui::WindowKind;
 use soara_application::ui::*;
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) fn floating_reading_active(
     style: &FloatingStyle,
@@ -53,6 +53,79 @@ pub(crate) fn floating_opacity_transition(from: f32, to: f32, elapsed: Duration)
     from + (to - from) * eased
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FloatingAppearance {
+    pub(crate) background: u32,
+    pub(crate) foreground: u32,
+    pub(crate) opacity: f32,
+}
+
+impl FloatingAppearance {
+    fn for_style(style: &FloatingStyle, reading: bool) -> Self {
+        Self {
+            background: floating_background(style, reading),
+            foreground: effective_floating_foreground(style, reading),
+            opacity: effective_floating_opacity(style, reading),
+        }
+    }
+}
+
+pub(crate) struct FloatingTransition {
+    from: FloatingAppearance,
+    to: FloatingAppearance,
+    started: Option<Instant>,
+}
+
+impl FloatingTransition {
+    pub(crate) fn new(style: &FloatingStyle) -> Self {
+        let initial = FloatingAppearance::for_style(style, false);
+        Self {
+            from: initial,
+            to: initial,
+            started: None,
+        }
+    }
+
+    pub(crate) fn retarget(&mut self, style: &FloatingStyle, reading: bool, now: Instant) {
+        let target = FloatingAppearance::for_style(style, reading);
+        if self.to != target {
+            self.from = self.sample(now);
+            self.to = target;
+            self.started = Some(now);
+        }
+    }
+
+    pub(crate) fn sample(&self, now: Instant) -> FloatingAppearance {
+        let Some(started) = self.started else {
+            return self.to;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= FLOATING_OPACITY_TRANSITION {
+            return self.to;
+        }
+        let progress = floating_opacity_transition(0., 1., elapsed);
+        let blend = |from: u32, to: u32| {
+            let from = from.to_be_bytes();
+            let to = to.to_be_bytes();
+            u32::from_be_bytes(std::array::from_fn(|i| {
+                (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * progress).round()
+                    as u8
+            }))
+        };
+        FloatingAppearance {
+            background: blend(self.from.background, self.to.background),
+            foreground: blend(self.from.foreground, self.to.foreground),
+            opacity: self.from.opacity + (self.to.opacity - self.from.opacity) * progress,
+        }
+    }
+
+    pub(crate) fn active(&self, now: Instant) -> bool {
+        self.started.is_some_and(|started| {
+            now.saturating_duration_since(started) < FLOATING_OPACITY_TRANSITION
+        })
+    }
+}
+
 pub(crate) fn effective_floating_opacity(style: &FloatingStyle, reading: bool) -> f32 {
     if reading {
         1.0
@@ -65,13 +138,12 @@ fn floating_background(style: &FloatingStyle, reading: bool) -> u32 {
     if !reading {
         return style.background;
     }
-    let theme = if style.reading_dark {
+    // Reading enhancement always becomes fully opaque, including the panel fill.
+    if style.reading_dark {
         0x12151fff
     } else {
         0xf6f8fcff
-    };
-    // Reading enhancement always becomes fully opaque, including the panel fill.
-    theme
+    }
 }
 
 fn effective_floating_foreground(style: &FloatingStyle, reading: bool) -> u32 {
@@ -246,8 +318,14 @@ impl AppView {
             window.resize(desired);
             self.floating_size = desired;
         }
-        let background = floating_background(style, self.reading);
-        let foreground = effective_floating_foreground(style, self.reading);
+        let now = Instant::now();
+        let appearance = self.floating_transition.sample(now);
+        if self.floating_transition.active(now) {
+            window.request_animation_frame();
+        }
+        crate::windows::sync_floating_opacity(window, appearance.opacity);
+        let background = appearance.background;
+        let foreground = appearance.foreground;
         let mut panel = div()
             .id("floating-root")
             .v_flex()
@@ -266,7 +344,7 @@ impl AppView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.press = Some(event.position);
                     this.dragging = false;
-                    this.reading = false;
+                    this.set_reading(false);
                     crate::windows::sync_floating_opacity(
                         window,
                         this.floating_opacity(std::time::Instant::now()),
@@ -287,7 +365,7 @@ impl AppView {
                     })
                 {
                     this.dragging = true;
-                    this.reading = false;
+                    this.set_reading(false);
                     crate::windows::sync_floating_opacity(
                         window,
                         this.floating_opacity(std::time::Instant::now()),
@@ -309,7 +387,7 @@ impl AppView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.press = Some(event.position);
                     this.dragging = false;
-                    this.reading = false;
+                    this.set_reading(false);
                     crate::windows::sync_floating_opacity(
                         window,
                         this.floating_opacity(std::time::Instant::now()),
@@ -497,7 +575,11 @@ impl AppView {
                     let Some(cell) = row.cells.get(column.id) else {
                         continue;
                     };
-                    let color = floating_cell_color(style, this.reading, cell.tone);
+                    let color = if cell.tone == Tone::Neutral {
+                        foreground
+                    } else {
+                        floating_cell_color(style, this.reading, cell.tone)
+                    };
                     let mut cell_div = div()
                         .id((SharedString::from(format!("cell-{row_index}")), column.id))
                         .w(px(*width))
@@ -589,13 +671,54 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_floating_foreground, effective_floating_opacity, floating_background,
-        floating_breadth_geometry, floating_cell_color, floating_column_width,
+        FloatingTransition, effective_floating_foreground, effective_floating_opacity,
+        floating_background, floating_breadth_geometry, floating_cell_color, floating_column_width,
         floating_column_widths, floating_opacity_transition, floating_pointer_entered,
         floating_pointer_left, floating_reading_active,
     };
     use soara_application::ui::{FloatingStyle, Tone};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reading_transition_fades_background_even_when_native_opacity_is_already_one() {
+        let style = FloatingStyle {
+            opacity: 1.,
+            background: 0x12151f00,
+            ..FloatingStyle::default()
+        };
+        let start = Instant::now();
+        let mut transition = FloatingTransition::new(&style);
+        transition.retarget(&style, true, start);
+        assert_eq!(transition.sample(start).background, style.background);
+        let halfway = transition.sample(start + Duration::from_millis(90));
+        assert_eq!(halfway.background & 0xff, 128);
+        assert_eq!(halfway.opacity, 1.);
+        let end = start + Duration::from_millis(180);
+        assert_eq!(transition.sample(end).background & 0xff, 255);
+        assert!(!transition.active(end));
+    }
+
+    #[test]
+    fn reading_transition_reverses_without_jumps_and_restores_latest_style() {
+        let mut style = FloatingStyle {
+            opacity: 0.6,
+            background: 0x34567866,
+            ..FloatingStyle::default()
+        };
+        let start = Instant::now();
+        let mut transition = FloatingTransition::new(&style);
+        transition.retarget(&style, true, start);
+        let reverse = start + Duration::from_millis(90);
+        let previous = transition.sample(reverse);
+        style.opacity = 0.75;
+        style.background = 0x12345688;
+        transition.retarget(&style, false, reverse);
+        assert_eq!(transition.sample(reverse), previous);
+        let restored = transition.sample(reverse + Duration::from_millis(180));
+        assert_eq!(restored.opacity, 0.75);
+        assert_eq!(restored.background, style.background);
+        assert_eq!(restored.foreground, style.foreground);
+    }
 
     #[test]
     fn fixed_width_and_new_maximum_override_cached_and_minimum_layout_widths() {
