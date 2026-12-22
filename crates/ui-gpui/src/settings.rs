@@ -1,5 +1,5 @@
 //! 设置表单只绑定应用提供的 schema；验证、迁移和保存由应用及存储层负责。
-use crate::{AppView, components::*};
+use crate::{AppView, components::*, shortcut};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -891,6 +891,12 @@ impl AppView {
     }
 
     pub(crate) fn request_close(&mut self, cx: &mut Context<Self>) {
+        if self.kind == WindowKind::Settings {
+            self.shortcut_preview = None;
+            self.shortcut_modifier_count = 0;
+            self.shortcut_error = None;
+            crate::windows::set_hotkey_capture(false, cx);
+        }
         if self.kind != WindowKind::Settings || self.flush_settings_inputs(InputScope::Ordinary, cx)
         {
             self.command(crate::components::close_command(self.kind));
@@ -925,6 +931,9 @@ impl AppView {
     ) -> Div {
         if field.key == "network.network_interface" {
             return self.settings_network_interface(field);
+        }
+        if shortcut::is_shortcut_key(&field.key) {
+            return self.shortcut_field(field, window, cx);
         }
         let key = field.key.clone();
         let mut row = div()
@@ -1096,6 +1105,350 @@ impl AppView {
             }
         }
         row
+    }
+
+    fn shortcut_field(
+        &mut self,
+        field: SettingField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = field.key.clone();
+        let focus = self
+            .shortcut_focus
+            .get(&key)
+            .cloned()
+            .expect("shortcut focus handle");
+        let focused = focus.is_focused(window);
+        let is_prefix = shortcut::is_prefix_key(&key);
+        let os = cx.platform_info().os;
+        let stored = field.value.as_str().unwrap_or_default();
+        let display = if is_prefix {
+            shortcut::display_prefix(stored, os)
+        } else {
+            shortcut::display_shortcut(stored, os)
+        };
+        let preview = self
+            .shortcut_preview
+            .as_ref()
+            .filter(|(preview_key, _)| preview_key == &key)
+            .map(|(_, value)| value.clone());
+        let error = self
+            .shortcut_error
+            .as_ref()
+            .filter(|(error_key, _)| error_key == &key)
+            .map(|(_, value)| value.clone());
+        let empty = display.is_empty();
+        let (text, text_color) = if focused {
+            if let Some(preview) = preview.filter(|preview| !preview.is_empty()) {
+                (preview, ACCENT)
+            } else if is_prefix {
+                ("请按下修饰键组合…".to_owned(), MUTED)
+            } else {
+                ("请按下快捷键…".to_owned(), MUTED)
+            }
+        } else if empty {
+            ("点击录制快捷键".to_owned(), MUTED)
+        } else {
+            (display.clone(), TEXT)
+        };
+        let mut control = div()
+            .id(SharedString::from(format!("shortcut-input-{key}")))
+            .w_full()
+            .min_w_0()
+            .h(px(30.))
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if focused { ACCENT } else { BORDER }))
+            .bg(rgb(PANEL))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(text_color))
+                    .child(text),
+            );
+        if field.enabled {
+            let field_key = key.clone();
+            let field_is_prefix = is_prefix;
+            let modifier_key = key.clone();
+            let modifier_is_prefix = is_prefix;
+            control = control
+                .cursor_pointer()
+                .track_focus(&focus)
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    this.shortcut_key_down(&field_key, field_is_prefix, event, window, cx);
+                }))
+                .on_modifiers_changed(cx.listener(
+                    move |this, event: &ModifiersChangedEvent, window, cx| {
+                        this.shortcut_modifiers_changed(
+                            &modifier_key,
+                            modifier_is_prefix,
+                            event,
+                            window,
+                            cx,
+                        );
+                    },
+                ));
+            if !empty && !focused {
+                let clear_key = key.clone();
+                control = control.child(
+                    Button::new(SharedString::from(format!("shortcut-clear-{key}")))
+                        .label("清除")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.clear_shortcut(&clear_key, window, cx);
+                        })),
+                );
+            }
+        } else {
+            control = control.opacity(0.6);
+        }
+        let hint = if let Some(error) = error {
+            div().text_xs().text_color(rgb(UP)).child(error)
+        } else if is_prefix {
+            div().text_xs().text_color(rgb(MUTED)).child(
+                "点击后直接按下修饰键组合（如 Ctrl+Shift）；松开后保存，Esc 取消，Backspace/Delete 清除。",
+            )
+        } else {
+            div()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child("点击后直接按下组合键，立即保存；Esc 取消，Backspace/Delete 清除。")
+        };
+        let mut row = div()
+            .v_flex()
+            .gap_2()
+            .py_3()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(field.label.clone()),
+            );
+        if !field.help.is_empty() {
+            row = row.child(div().text_xs().text_color(rgb(MUTED)).child(field.help));
+        }
+        row.child(control).child(hint)
+    }
+
+    pub(crate) fn shortcut_focused(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.shortcut_preview = None;
+        self.shortcut_modifier_count = 0;
+        if self
+            .shortcut_error
+            .as_ref()
+            .is_some_and(|(error_key, _)| error_key == key)
+        {
+            self.shortcut_error = None;
+        }
+        crate::windows::set_hotkey_capture(true, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn shortcut_blurred(&mut self, key: &str, window: &Window, cx: &mut Context<Self>) {
+        if self
+            .shortcut_preview
+            .as_ref()
+            .is_some_and(|(preview_key, _)| preview_key == key)
+        {
+            self.shortcut_preview = None;
+        }
+        if self
+            .shortcut_error
+            .as_ref()
+            .is_some_and(|(error_key, _)| error_key == key)
+        {
+            self.shortcut_error = None;
+        }
+        self.shortcut_modifier_count = 0;
+        let still_recording = window.is_window_active()
+            && window.focused(cx).is_some_and(|focused| {
+                self.shortcut_focus
+                    .values()
+                    .any(|handle| handle == &focused)
+            });
+        if !still_recording {
+            crate::windows::set_hotkey_capture(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn shortcut_key_down(
+        &mut self,
+        key: &str,
+        is_prefix: bool,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .shortcut_focus
+            .get(key)
+            .is_some_and(|handle| handle.is_focused(window))
+        {
+            return;
+        }
+        let plain = !event.keystroke.modifiers.modified();
+        let key_name = event.keystroke.key.to_ascii_lowercase();
+        // 无修饰键的 Tab 交给 GPUI 的焦点导航，不把 Tab 录成错误组合。
+        if plain && key_name == "tab" {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        if keystroke.is_modifier_key() {
+            return;
+        }
+        if key_name == "escape" && (plain || is_prefix) {
+            self.cancel_shortcut(window, cx);
+            return;
+        }
+        if plain && matches!(key_name.as_str(), "backspace" | "delete") {
+            self.clear_shortcut(key, window, cx);
+            return;
+        }
+        let os = cx.platform_info().os;
+        if is_prefix {
+            if plain {
+                self.set_shortcut_error(
+                    key,
+                    "分组快捷键前缀只能包含修饰键（Ctrl/Alt/Shift/Command/Win）",
+                    cx,
+                );
+                return;
+            }
+            match shortcut::prefix_from_modifiers(keystroke.modifiers, os) {
+                Ok(Some(value)) => self.commit_shortcut(key, value, window, cx),
+                Ok(None) => self.set_shortcut_error(
+                    key,
+                    "分组快捷键前缀只能包含修饰键（Ctrl/Alt/Shift/Command/Win）",
+                    cx,
+                ),
+                Err(error) => self.set_shortcut_error(key, &error, cx),
+            }
+            return;
+        }
+        match shortcut::shortcut_from_keystroke(keystroke, os) {
+            Ok(value) => self.commit_shortcut(key, value, window, cx),
+            Err(error) => self.set_shortcut_error(key, &error, cx),
+        }
+    }
+
+    fn shortcut_modifiers_changed(
+        &mut self,
+        key: &str,
+        is_prefix: bool,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .shortcut_focus
+            .get(key)
+            .is_some_and(|handle| handle.is_focused(window))
+        {
+            return;
+        }
+        cx.stop_propagation();
+        let os = cx.platform_info().os;
+        let label = shortcut::modifiers_label(event.modifiers, os);
+        let count = event.modifiers.number_of_modifiers();
+        if label.is_empty() {
+            self.shortcut_modifier_count = 0;
+            if is_prefix
+                && let Some((preview_key, value)) = self.shortcut_preview.clone()
+                && preview_key == key
+                && !value.is_empty()
+            {
+                self.commit_shortcut(key, value, window, cx);
+                return;
+            }
+            if self
+                .shortcut_preview
+                .as_ref()
+                .is_some_and(|(preview_key, _)| preview_key == key)
+            {
+                self.shortcut_preview = None;
+                cx.notify();
+            }
+            return;
+        }
+        if self.shortcut_modifier_count == 0
+            || count >= self.shortcut_modifier_count
+            || self
+                .shortcut_preview
+                .as_ref()
+                .is_none_or(|(preview_key, _)| preview_key != key)
+        {
+            let preview = if is_prefix {
+                label
+            } else {
+                format!("{label}+…")
+            };
+            self.shortcut_preview = Some((key.to_owned(), preview));
+        }
+        self.shortcut_modifier_count = count;
+        if self
+            .shortcut_error
+            .as_ref()
+            .is_some_and(|(error_key, _)| error_key == key)
+        {
+            self.shortcut_error = None;
+        }
+        cx.notify();
+    }
+
+    fn commit_shortcut(
+        &mut self,
+        key: &str,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcut_preview = None;
+        self.shortcut_modifier_count = 0;
+        self.shortcut_error = None;
+        self.command(UiCommand::SetSetting {
+            key: key.to_owned(),
+            value: json!(value),
+        });
+        crate::windows::set_hotkey_capture(false, cx);
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn clear_shortcut(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_shortcut(key, String::new(), window, cx);
+    }
+
+    fn cancel_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_preview = None;
+        self.shortcut_modifier_count = 0;
+        self.shortcut_error = None;
+        crate::windows::set_hotkey_capture(false, cx);
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn set_shortcut_error(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
+        self.shortcut_preview = None;
+        self.shortcut_modifier_count = 0;
+        self.shortcut_error = Some((key.to_owned(), error.to_owned()));
+        self.settings_input_error(key, error);
+        cx.notify();
     }
 
     fn settings_bound_slider(

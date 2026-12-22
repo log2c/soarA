@@ -48,8 +48,9 @@ const KINDS: [WindowKind; 7] = [
 ];
 
 struct RuntimeGlobal {
-    _runtime: Entity<UiRuntime>,
+    runtime: Entity<UiRuntime>,
     privacy_masked: Rc<Cell<bool>>,
+    hotkey_capture: Rc<Cell<bool>>,
 }
 impl Global for RuntimeGlobal {}
 
@@ -58,6 +59,27 @@ impl Global for RuntimeGlobal {}
 pub(crate) fn privacy_masked(cx: &App) -> bool {
     cx.try_global::<RuntimeGlobal>()
         .is_some_and(|runtime| runtime.privacy_masked.get())
+}
+
+/// 设置窗口录制快捷键时临时注销全局热键，避免旧绑定截获输入或触发隐藏。
+pub(crate) fn set_hotkey_capture(active: bool, cx: &mut App) {
+    let Some((runtime, flag)) = cx
+        .try_global::<RuntimeGlobal>()
+        .map(|global| (global.runtime.clone(), global.hotkey_capture.clone()))
+    else {
+        return;
+    };
+    if flag.get() == active {
+        return;
+    }
+    flag.set(active);
+    // 焦点变化可能发生在窗口快照更新期间，延后到本轮 effect 结束再操作运行时实体。
+    let runtime = runtime.downgrade();
+    cx.defer(move |cx| {
+        if let Some(runtime) = runtime.upgrade() {
+            runtime.update(cx, |runtime, _| runtime.sync_hotkey_capture());
+        }
+    });
 }
 
 struct Slot {
@@ -80,20 +102,24 @@ pub(crate) struct UiRuntime {
     tray_icon_signature: String,
     regular: bool,
     privacy: PrivacyState,
+    hotkey_capture: Rc<Cell<bool>>,
+    hotkeys_suspended: bool,
 }
 
 pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
-    let runtime = cx.new(|cx| UiRuntime::new(bridge, cx));
+    let hotkey_capture = Rc::new(Cell::new(false));
+    let runtime = cx.new(|cx| UiRuntime::new(bridge, hotkey_capture.clone(), cx));
     let privacy_masked = runtime.read(cx).privacy.effectively_masked.clone();
     cx.set_global(RuntimeGlobal {
-        _runtime: runtime,
+        runtime: runtime.clone(),
         privacy_masked,
+        hotkey_capture,
     });
 }
 
 impl UiRuntime {
-    fn new(mut bridge: UiBridge, cx: &mut Context<Self>) -> Self {
+    fn new(mut bridge: UiBridge, hotkey_capture: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
         let snapshot = bridge.take_snapshot();
         let thread = MainThread::new()
             .map_err(|error| tracing::warn!(%error, "native UI unavailable"))
@@ -125,6 +151,8 @@ impl UiRuntime {
             tray_icon_signature: String::new(),
             regular: false,
             privacy: PrivacyState::default(),
+            hotkey_capture,
+            hotkeys_suspended: false,
             slots: KINDS
                 .into_iter()
                 .map(|kind| Slot {
@@ -255,10 +283,30 @@ impl UiRuntime {
         self.set_privacy_masked(!self.privacy.masked.get(), cx);
     }
 
+    fn sync_hotkey_capture(&mut self) {
+        let capture = self.hotkey_capture.get();
+        if capture == self.hotkeys_suspended {
+            return;
+        }
+        if capture {
+            if let Some(hotkeys) = self.hotkeys.as_mut() {
+                for failure in hotkeys.unregister_all() {
+                    tracing::warn!(?failure, "hotkey removal failed");
+                }
+            }
+            self.hotkeys_suspended = true;
+        } else {
+            self.hotkeys_suspended = false;
+            self.bindings_signature.clear();
+            self.register_hotkeys();
+        }
+    }
+
     fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.refresh_snapshot(cx) {
             return false;
         }
+        self.sync_hotkey_capture();
         self.poll_native(cx);
         if self.privacy.peek_held()
             && matches!(
@@ -581,6 +629,13 @@ impl UiRuntime {
     }
 
     fn register_hotkeys(&mut self) {
+        if self.hotkey_capture.get() {
+            return;
+        }
+        if self.hotkeys_suspended {
+            self.hotkeys_suspended = false;
+            self.bindings_signature.clear();
+        }
         let value = |key: &str| {
             self.snapshot
                 .committed_settings

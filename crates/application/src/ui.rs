@@ -95,7 +95,7 @@ pub struct FloatingStyle {
 impl Default for FloatingStyle {
     fn default() -> Self {
         Self {
-            opacity: 0.9,
+            opacity: 0.5,
             background: 0x121212be,
             foreground: 0xf5f5f5ff,
             up: 0xff4040ff,

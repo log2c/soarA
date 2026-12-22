@@ -395,7 +395,7 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            opacity: 0.9,
+            opacity: 0.5,
             startup_show_floating_window: true,
             language: "auto".into(),
             simple_mode_enabled: false,
@@ -469,7 +469,7 @@ impl AppearanceConfig {
 
     pub fn normalize(&mut self) {
         self.chart_window_rect = crate::normalize_chart_window_rect(self.chart_window_rect);
-        self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.9);
+        self.opacity = clamp_finite(self.opacity, 0.2, 1.0, 0.5);
         self.language = normalize_language(&self.language).into();
         self.terminal_disguise_mode =
             normalize_terminal_disguise_choice(&self.terminal_disguise_mode).into();

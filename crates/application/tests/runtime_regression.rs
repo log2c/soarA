@@ -829,7 +829,7 @@ fn decoded_test_width(value: i64) -> f64 {
     if value < 4 {
         0.0
     } else if value == 16 {
-        0.9
+        0.5
     } else if value == 27 {
         0.45
     } else if value == 32 {
@@ -1325,7 +1325,7 @@ async fn failed_close_retains_draft_and_retry_succeeds_without_implicitly_closin
     assert!(snapshot.visibility.settings);
     assert!(snapshot.settings.dirty);
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(test_opacity(&mock), 0.9);
+    assert_eq!(test_opacity(&mock), 0.5);
     assert!(
         snapshot.error.is_none(),
         "save failures use the settings notice"
@@ -1372,7 +1372,7 @@ async fn autosave_disk_failure_retains_draft_and_a_later_edit_retries_automatica
     assert!(snapshot.settings.dirty);
     assert!(snapshot.visibility.settings);
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(test_opacity(&mock), 0.9);
+    assert_eq!(test_opacity(&mock), 0.5);
     let sequence = notice_sequence(&bridge);
     set(&bridge, "appearance.simple_mode_enabled", json!(true)).await;
     let snapshot = wait_for(&bridge, |snapshot| {
@@ -1447,7 +1447,7 @@ async fn notices_follow_real_success_repeat_identical_messages_and_ignore_geomet
     let first = mock.hold_save();
     set(&bridge, "appearance.opacity", json!(0.4)).await;
     wait_for(&bridge, |_| saves(&mock) == 1).await;
-    assert_eq!(test_opacity(&mock), 0.9);
+    assert_eq!(test_opacity(&mock), 0.5);
     assert!(bridge.snapshot().settings.notice.is_none());
     first.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| snapshot.settings.notice.is_some()).await;
@@ -1770,7 +1770,7 @@ async fn failed_config_write_rebases_existing_successor_without_losing_earlier_d
     })
     .await;
     assert_eq!(setting(&snapshot, "appearance.opacity"), json!(0.4));
-    assert_eq!(test_opacity(&mock), 0.9);
+    assert_eq!(test_opacity(&mock), 0.5);
     let failed_sequence = snapshot.settings.notice.as_ref().unwrap().sequence;
     second.send(Ok(())).unwrap();
     let snapshot = wait_for(&bridge, |snapshot| {

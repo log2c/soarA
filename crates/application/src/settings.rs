@@ -934,7 +934,7 @@ fn help(field: &str) -> &'static str {
             "全局隐藏时按住查看，松开后立即重新隐藏。Windows/macOS 默认为 Ctrl+Shift+Space。留空可禁用。"
         }
         "global_right_click_close" => "同一窗口按下与松开才关闭，拖动不关闭；穿透时主窗不响应。",
-        "opacity" => "整个悬浮窗的不透明度；悬停阅读时会临时提亮。",
+        "opacity" => "整个悬浮窗的不透明度（默认 50%）；悬停阅读时会临时提亮。",
         "startup_show_floating_window" => "启动应用时显示悬浮窗。",
         "language" => "界面语言；跟随系统会根据系统语言自动选择。",
         "simple_mode_enabled" => "弱化涨跌颜色，仅保留指标列颜色。",
@@ -1190,6 +1190,18 @@ fn english_help(field: &str) -> &'static str {
         "window_rect" | "market_breadth_window_rect" | "chart_window_rect" => {
             "Logical coordinates as JSON: x, y, width, height."
         }
+        "opacity" => {
+            "Overall floating window opacity (default 50%); hover reading temporarily makes it opaque."
+        }
+        "hotkey" => "Global shortcut to show or hide the floating window; leave empty to disable.",
+        "market_breadth_hotkey" => {
+            "Global shortcut to show or hide the market window; leave empty to disable."
+        }
+        "group_switch_hotkey_prefix" => {
+            "Modifier prefix such as Ctrl+Shift; F1–F10 switch groups in visual order."
+        }
+        "privacy_hotkey" => "Hide or restore all windows globally; leave empty to disable.",
+        "peek_hotkey" => "Hold to peek while windows are hidden; leave empty to disable.",
         _ => "",
     }
 }

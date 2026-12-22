@@ -141,6 +141,7 @@ fn defaults_and_persisted_column_ids_match_old_app() {
     assert!(cfg.tdx.main_server_pool.is_empty() && cfg.tdx.ex_server_pool.is_empty());
     assert_eq!(cfg.tdx.quote_source, "tdx");
     assert!(cfg.interaction.global_right_click_close);
+    assert_eq!(cfg.appearance.opacity, 0.5);
     assert!(cfg.watch.show_other_group && cfg.watch.show_all_group);
     let legacy_watch: Config = serde_json::from_value(serde_json::json!({"watch": {}})).unwrap();
     assert!(legacy_watch.watch.show_other_group && legacy_watch.watch.show_all_group);
@@ -180,6 +181,10 @@ fn defaults_and_persisted_column_ids_match_old_app() {
         (0..10).collect::<Vec<_>>()
     );
     let legacy: Config = serde_json::from_value(serde_json::json!({"appearance": {}})).unwrap();
+    assert_eq!(legacy.appearance.opacity, 0.5);
+    let saved: Config =
+        serde_json::from_value(serde_json::json!({"appearance": {"opacity": 0.9}})).unwrap();
+    assert_eq!(saved.appearance.opacity, 0.9);
     assert_eq!(
         legacy.appearance.terminal_visible_columns,
         vec![1, 2, 3, 4, 9, 7]
@@ -429,7 +434,7 @@ fn nonfinite_config_values_fall_back_and_color_alpha_roundtrips() {
     cfg.interaction.hover_reading_delay_secs = f64::INFINITY;
     cfg.watch.hot_rank_flip_secs = f64::NAN;
     cfg.normalize();
-    assert_eq!(cfg.appearance.opacity, 0.9);
+    assert_eq!(cfg.appearance.opacity, 0.5);
     assert_eq!(cfg.interaction.hover_reading_delay_secs, 1.0);
     assert_eq!(cfg.watch.hot_rank_flip_secs, 2.6);
     assert_eq!(

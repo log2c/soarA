@@ -11,6 +11,7 @@ mod floating;
 mod market;
 mod quote_age;
 mod settings;
+mod shortcut;
 mod windows;
 
 use gpui_kit::Size;
@@ -104,6 +105,10 @@ struct AppView {
     settings_input_baselines: BTreeMap<String, String>,
     settings_sliders: BTreeMap<String, Entity<SliderState>>,
     settings_slider_baselines: BTreeMap<String, settings::SettingsSliderBaseline>,
+    shortcut_focus: BTreeMap<String, FocusHandle>,
+    shortcut_preview: Option<(String, String)>,
+    shortcut_modifier_count: u8,
+    shortcut_error: Option<(String, String)>,
     _subscriptions: Vec<Subscription>,
     search: Entity<InputState>,
     watchlist_filter: Entity<InputState>,
@@ -199,6 +204,26 @@ impl AppView {
         let floating_passthrough = snapshot.floating_style.mouse_passthrough;
         let floating_transition = floating::FloatingTransition::new(&snapshot.floating_style);
         let selected_section = "refresh";
+        let shortcut_focus: BTreeMap<String, FocusHandle> = shortcut::SHORTCUT_KEYS
+            .into_iter()
+            .map(|key| (key.to_owned(), cx.focus_handle().tab_stop(true)))
+            .collect();
+        let mut shortcut_subscriptions = Vec::with_capacity(shortcut_focus.len() * 2);
+        for (key, handle) in &shortcut_focus {
+            let focused_key = key.clone();
+            shortcut_subscriptions.push(cx.on_focus_in(handle, window, move |this, _, cx| {
+                this.shortcut_focused(&focused_key, cx);
+            }));
+            let blurred_key = key.clone();
+            shortcut_subscriptions.push(cx.on_blur(handle, window, move |this, window, cx| {
+                this.shortcut_blurred(&blurred_key, window, cx);
+            }));
+        }
+        let release_subscription = cx.on_release(|this, cx| {
+            if this.kind == WindowKind::Settings {
+                windows::set_hotkey_capture(false, cx);
+            }
+        });
         let view = Self {
             kind,
             bridge,
@@ -236,10 +261,16 @@ impl AppView {
             settings_input_baselines: BTreeMap::new(),
             settings_sliders: BTreeMap::new(),
             settings_slider_baselines: BTreeMap::new(),
+            shortcut_focus,
+            shortcut_preview: None,
+            shortcut_modifier_count: 0,
+            shortcut_error: None,
             _subscriptions: std::iter::once(subscription)
                 .chain(std::iter::once(group_search_subscription))
                 .chain(std::iter::once(watchlist_filter_subscription))
                 .chain(bounds_subscription)
+                .chain(shortcut_subscriptions)
+                .chain(std::iter::once(release_subscription))
                 .collect(),
             search,
             watchlist_filter,
@@ -447,6 +478,12 @@ impl AppView {
         self.settings_input_baselines
             .retain(|key, _| self.inputs.contains_key(key));
         self.snapshot = snapshot;
+        if self.kind == WindowKind::Settings && !self.snapshot.visibility.settings {
+            self.shortcut_preview = None;
+            self.shortcut_modifier_count = 0;
+            self.shortcut_error = None;
+            windows::set_hotkey_capture(false, cx);
+        }
         if !windows::privacy_masked(cx) {
             self.reading_tick();
         }
