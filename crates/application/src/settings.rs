@@ -1,18 +1,138 @@
 //! 设置表单的声明式描述，供不同 UI 复用相同字段、校验和保存流程。
 
-use crate::ui::{FieldKind, SettingField, SettingsSection};
+use crate::ui::{FieldKind, SettingField, SettingsSection, SettingsSurface};
 use serde_json::{Value, json};
 use soara_domain::{Config, QuoteColumn, normalized_column_order};
 
+const RATATUI_UI_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "界面样式",
+        &[
+            "appearance.language",
+            "appearance.simple_mode_enabled",
+            "appearance.terminal_theme",
+            "appearance.terminal_color_enabled",
+            "appearance.terminal_bold",
+            "appearance.terminal_font_size",
+            "appearance.text_color",
+            "appearance.up_color",
+            "appearance.down_color",
+            "appearance.flat_color",
+            "appearance.terminal_disguise_choice",
+            "appearance.terminal_page_shortcut_modifier",
+        ],
+    ),
+    (
+        "终端列表与显示",
+        &[
+            "appearance.terminal_visible_columns",
+            "appearance.terminal_tone_columns",
+            "appearance.terminal_show_header",
+            "appearance.terminal_show_borders",
+            "appearance.terminal_show_grid",
+        ],
+    ),
+    (
+        "自选与分组",
+        &["watch.show_other_group", "watch.show_all_group"],
+    ),
+];
+
+const GPUI_UI_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "悬浮窗外观",
+        &[
+            "appearance.language",
+            "appearance.simple_mode_enabled",
+            "appearance.opacity",
+            "appearance.startup_show_floating_window",
+            "appearance.blink_reminder_enabled",
+            "appearance.tray_tooltip_enabled",
+            "appearance.floating_window_always_on_top",
+            "appearance.transparent_background_enabled",
+            "appearance.transparent_background_opacity",
+            "appearance.floating_window_font_family",
+            "appearance.floating_window_font_size",
+            "appearance.floating_window_font_bold",
+            "appearance.show_header",
+            "appearance.show_grid",
+            "appearance.grid_color",
+            "appearance.bg_color",
+            "appearance.text_color",
+            "appearance.cost_line_color",
+            "appearance.up_color",
+            "appearance.down_color",
+            "appearance.flat_color",
+            "appearance.floating_window_padding_px",
+            "appearance.tray_icon_path",
+        ],
+    ),
+    (
+        "显示列与顺序",
+        &[
+            "appearance.visible_columns",
+            "appearance.column_order",
+            "appearance.column_widths",
+            "appearance.column_max_widths",
+        ],
+    ),
+    (
+        "交互与快捷键",
+        &[
+            "interaction.hotkey",
+            "interaction.market_breadth_hotkey",
+            "interaction.hover_reading_enabled",
+            "interaction.hover_reading_delay_secs",
+            "interaction.hover_reading_ui_mode",
+            "interaction.mouse_passthrough_enabled",
+            "interaction.mouse_passthrough_activation_key",
+            "interaction.global_right_click_close",
+            "interaction.floating_window_double_click_stock_detail",
+            "interaction.group_switch_hotkey_prefix",
+            "interaction.privacy_hotkey",
+            "interaction.peek_hotkey",
+        ],
+    ),
+    (
+        "分组与自选",
+        &["watch.show_other_group", "watch.show_all_group"],
+    ),
+    (
+        "图表与悬停",
+        &[
+            "chart.timeline_chart_enabled",
+            "chart.timeline_chart_hover_delay_ms",
+            "chart.timeline_chart_fixed_range_enabled",
+            "chart.timeline_chart_price_line_width",
+            "chart.timeline_chart_avg_line_width",
+        ],
+    ),
+];
+
 #[cfg(test)]
 pub(crate) fn sections(config: &Config) -> Vec<SettingsSection> {
-    sections_with_network_interfaces(config, &[], None)
+    sections_with_surface(config, &[], None, SettingsSurface::Ratatui)
 }
 
+#[cfg(test)]
 pub(crate) fn sections_with_network_interfaces(
     config: &Config,
     interfaces: &[crate::ports::NetworkInterfaceChoice],
     interface_error: Option<&str>,
+) -> Vec<SettingsSection> {
+    sections_with_surface(
+        config,
+        interfaces,
+        interface_error,
+        SettingsSurface::Ratatui,
+    )
+}
+
+pub(crate) fn sections_with_surface(
+    config: &Config,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+    surface: SettingsSurface,
 ) -> Vec<SettingsSection> {
     let value = serde_json::to_value(config).unwrap_or_default();
     let english = crate::presentation::resolved_language(&config.appearance.language) == "en_US";
@@ -51,37 +171,6 @@ pub(crate) fn sections_with_network_interfaces(
             ],
         ),
         (
-            "style",
-            "界面样式",
-            &[
-                "appearance.language",
-                "appearance.simple_mode_enabled",
-                "appearance.terminal_theme",
-                "appearance.terminal_color_enabled",
-                "appearance.terminal_bold",
-                "appearance.terminal_font_size",
-                "appearance.text_color",
-                "appearance.up_color",
-                "appearance.down_color",
-                "appearance.flat_color",
-                "appearance.terminal_disguise_choice",
-                "appearance.terminal_page_shortcut_modifier",
-            ],
-        ),
-        (
-            "list",
-            "列表与分组",
-            &[
-                "appearance.terminal_visible_columns",
-                "appearance.terminal_tone_columns",
-                "appearance.terminal_show_header",
-                "appearance.terminal_show_borders",
-                "appearance.terminal_show_grid",
-                "watch.show_other_group",
-                "watch.show_all_group",
-            ],
-        ),
-        (
             "chart",
             "图表",
             &[
@@ -106,166 +195,265 @@ pub(crate) fn sections_with_network_interfaces(
         ),
         ("log", "日志", &["log.enabled", "log.level"]),
     ];
-    SECTION_SPECS
-        .iter()
-        .map(|(id, title, keys)| {
-            let mut fields = Vec::new();
-            for key in keys.iter().copied() {
-                let Some((group, leaf)) = key.split_once('.') else {
-                    continue;
-                };
-                let Some(stored_current) = value
-                    .get(group)
-                    .and_then(Value::as_object)
-                    .and_then(|object| object.get(leaf))
-                else {
-                    continue;
-                };
-                if is_hidden_field(leaf) {
-                    continue;
-                }
-                let current = if leaf == "terminal_disguise_choice" {
-                    json!(config.appearance.effective_terminal_disguise_choice())
-                } else {
-                    stored_current.clone()
-                };
-                let choices = if leaf == "network_interface" {
-                    Some(network_interface_choices(config, interfaces))
-                } else {
-                    choices(leaf).map(|options| {
-                        options
-                            .into_iter()
-                            .map(|(value, label)| {
-                                let label = if english {
-                                    english_choice(leaf, &value, &label)
-                                } else {
-                                    label
-                                };
-                                (value, label)
-                            })
-                            .collect()
-                    })
-                };
-                let kind = if leaf.ends_with("color") {
-                    FieldKind::Color
-                } else if current.is_boolean() {
-                    FieldKind::Bool
-                } else if leaf.ends_with("password") || leaf == "token" || leaf == "gist_token" {
-                    FieldKind::Secret
-                } else if let Some(options) = choices {
-                    FieldKind::Choice { options }
-                } else if leaf == "terminal_visible_columns" {
-                    let order = normalized_column_order(&config.appearance.terminal_column_order);
-                    FieldKind::MultiChoice {
-                        options: order
-                            .into_iter()
-                            .filter_map(QuoteColumn::from_id)
-                            .enumerate()
-                            .map(|(index, column)| {
-                                let value = column.id().to_string();
-                                let label =
-                                    format!("{}. {}", index + 1, column_label(column, english));
-                                (value, label)
-                            })
-                            .collect(),
-                    }
-                } else if leaf == "terminal_tone_columns" || leaf == "terminal_column_order" {
-                    FieldKind::MultiChoice {
-                        options: QuoteColumn::ALL
-                            .map(|column| {
-                                let value = column.id().to_string();
-                                let label = column_label(column, english);
-                                (value, label.to_owned())
-                            })
-                            .to_vec(),
-                    }
-                } else if leaf == "daily_kline_ma_periods" {
-                    FieldKind::MultiChoice {
-                        options: [5, 10, 20, 30, 60, 120, 250]
-                            .map(|n| (n.to_string(), format!("MA{n}")))
-                            .to_vec(),
-                    }
-                } else if current.is_number() {
-                    let (min, max, step) = bounds(leaf);
-                    FieldKind::Number { min, max, step }
-                } else {
-                    FieldKind::Text
-                };
-                let network_selected = !config.network.network_interface.trim().is_empty();
-                let enabled = !(leaf == "proxy_type" && network_selected)
-                    && !matches!(
-                        leaf,
-                        "quote_source" | "user_id" | "token" | "remember_token"
-                    );
-                let help = if leaf == "network_interface" {
-                    let base = if english {
-                        english_help(leaf)
-                    } else {
-                        help(leaf)
-                    };
-                    interface_error
-                        .map(|error| format!("{base} Interface enumeration failed: {error}"))
-                        .unwrap_or_else(|| base.to_owned())
-                } else if english {
-                    english_help(leaf).to_owned()
-                } else {
-                    help(leaf).to_owned()
-                };
-                fields.push(SettingField {
-                    key: (*key).to_owned(),
-                    label: if english {
-                        english_label(leaf)
-                    } else {
-                        label(leaf).to_owned()
-                    },
-                    help,
-                    value: current,
-                    kind,
-                    enabled,
-                });
+    let mut sections = Vec::new();
+    for (id, title, keys) in SECTION_SPECS {
+        if *id == "chart" {
+            sections.push(ui_section(
+                config,
+                &value,
+                english,
+                interfaces,
+                interface_error,
+                surface,
+            ));
+        }
+        let fields = keys
+            .iter()
+            .filter_map(|key| {
+                setting_field(
+                    config,
+                    &value,
+                    english,
+                    interfaces,
+                    interface_error,
+                    key,
+                    "",
+                    false,
+                )
+            })
+            .collect();
+        sections.push(SettingsSection {
+            id: (*id).to_string(),
+            title: if english {
+                english_section(id).to_owned()
+            } else {
+                (*title).to_string()
+            },
+            fields,
+        });
+    }
+    sections
+}
+
+fn ui_section(
+    config: &Config,
+    value: &Value,
+    english: bool,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+    surface: SettingsSurface,
+) -> SettingsSection {
+    let (title, groups) = match surface {
+        SettingsSurface::Ratatui => (
+            if english {
+                "Terminal style"
+            } else {
+                "终端样式"
+            },
+            RATATUI_UI_GROUPS,
+        ),
+        SettingsSurface::GpuiKit => (
+            if english {
+                "Floating window style"
+            } else {
+                "悬浮窗样式"
+            },
+            GPUI_UI_GROUPS,
+        ),
+    };
+    let mut fields = Vec::new();
+    for (category, keys) in groups {
+        let category = category_label(category, english);
+        for key in *keys {
+            if let Some(field) = setting_field(
+                config,
+                value,
+                english,
+                interfaces,
+                interface_error,
+                key,
+                &category,
+                matches!(surface, SettingsSurface::GpuiKit),
+            ) {
+                fields.push(field);
             }
-            if *id == "list" {
-                let widths = &config.appearance.terminal_column_widths;
-                for column in QuoteColumn::ALL {
-                    let id = column.id();
-                    let width = widths
-                        .get(&id)
-                        .copied()
-                        .unwrap_or_else(|| default_terminal_width(column));
-                    fields.push(SettingField {
-                        key: format!("appearance.terminal_width_{id}"),
-                        label: if english {
-                            format!("{} column width", column_label(column, true))
-                        } else {
-                            format!("{}列宽", column_label(column, false))
-                        },
-                        help: if english {
-                            "4–60 characters; default shown when unset."
-                        } else {
-                            "范围 4–60 字符；未单独设置时采用推荐宽度。"
-                        }
-                        .into(),
-                        value: json!(width),
-                        kind: FieldKind::Number {
-                            min: 4.0,
-                            max: 60.0,
-                            step: 1.0,
-                        },
-                        enabled: true,
-                    });
-                }
-            }
-            SettingsSection {
-                id: (*id).to_string(),
-                title: if english {
-                    english_section(id).to_owned()
+        }
+    }
+    if surface == SettingsSurface::Ratatui {
+        let category = category_label("终端列表与显示", english);
+        let widths = &config.appearance.terminal_column_widths;
+        for column in QuoteColumn::ALL {
+            let id = column.id();
+            let width = widths
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| default_terminal_width(column));
+            fields.push(SettingField {
+                key: format!("appearance.terminal_width_{id}"),
+                label: if english {
+                    format!("{} column width", column_label(column, true))
                 } else {
-                    (*title).to_string()
+                    format!("{}列宽", column_label(column, false))
                 },
-                fields,
-            }
+                help: if english {
+                    "4–60 characters; default shown when unset."
+                } else {
+                    "范围 4–60 字符；未单独设置时采用推荐宽度。"
+                }
+                .into(),
+                value: json!(width),
+                kind: FieldKind::Number {
+                    min: 4.0,
+                    max: 60.0,
+                    step: 1.0,
+                },
+                enabled: true,
+                category: category.clone(),
+            });
+        }
+    }
+    SettingsSection {
+        id: "ui".into(),
+        title: title.into(),
+        fields,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setting_field(
+    config: &Config,
+    value: &Value,
+    english: bool,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+    key: &str,
+    category: &str,
+    allow_hidden: bool,
+) -> Option<SettingField> {
+    let (group, leaf) = key.split_once('.')?;
+    let stored_current = value
+        .get(group)
+        .and_then(Value::as_object)
+        .and_then(|object| object.get(leaf))?;
+    if !allow_hidden && is_hidden_field(leaf) {
+        return None;
+    }
+    let current = if leaf == "terminal_disguise_choice" {
+        json!(config.appearance.effective_terminal_disguise_choice())
+    } else {
+        stored_current.clone()
+    };
+    let choices = if leaf == "network_interface" {
+        Some(network_interface_choices(config, interfaces))
+    } else {
+        choices(leaf).map(|options| {
+            options
+                .into_iter()
+                .map(|(value, label)| {
+                    let label = if english {
+                        english_choice(leaf, &value, &label)
+                    } else {
+                        label
+                    };
+                    (value, label)
+                })
+                .collect()
         })
-        .collect()
+    };
+    let kind = if leaf.ends_with("color") {
+        FieldKind::Color
+    } else if current.is_boolean() {
+        FieldKind::Bool
+    } else if leaf.ends_with("password") || leaf == "token" || leaf == "gist_token" {
+        FieldKind::Secret
+    } else if let Some(options) = choices {
+        FieldKind::Choice { options }
+    } else if leaf == "terminal_visible_columns" {
+        let order = normalized_column_order(&config.appearance.terminal_column_order);
+        FieldKind::MultiChoice {
+            options: order
+                .into_iter()
+                .filter_map(QuoteColumn::from_id)
+                .enumerate()
+                .map(|(index, column)| {
+                    let value = column.id().to_string();
+                    let label = format!("{}. {}", index + 1, column_label(column, english));
+                    (value, label)
+                })
+                .collect(),
+        }
+    } else if leaf == "terminal_tone_columns" || leaf == "terminal_column_order" {
+        FieldKind::MultiChoice {
+            options: QuoteColumn::ALL
+                .map(|column| {
+                    let value = column.id().to_string();
+                    let label = column_label(column, english);
+                    (value, label.to_owned())
+                })
+                .to_vec(),
+        }
+    } else if leaf == "daily_kline_ma_periods" {
+        FieldKind::MultiChoice {
+            options: [5, 10, 20, 30, 60, 120, 250]
+                .map(|n| (n.to_string(), format!("MA{n}")))
+                .to_vec(),
+        }
+    } else if current.is_number() {
+        let (min, max, step) = bounds(leaf);
+        FieldKind::Number { min, max, step }
+    } else {
+        FieldKind::Text
+    };
+    let network_selected = !config.network.network_interface.trim().is_empty();
+    let enabled = !(leaf == "proxy_type" && network_selected)
+        && !matches!(
+            leaf,
+            "quote_source" | "user_id" | "token" | "remember_token"
+        );
+    let help = if leaf == "network_interface" {
+        let base = if english {
+            english_help(leaf)
+        } else {
+            help(leaf)
+        };
+        interface_error
+            .map(|error| format!("{base} Interface enumeration failed: {error}"))
+            .unwrap_or_else(|| base.to_owned())
+    } else if english {
+        english_help(leaf).to_owned()
+    } else {
+        help(leaf).to_owned()
+    };
+    Some(SettingField {
+        key: key.to_owned(),
+        label: if english {
+            english_label(leaf)
+        } else {
+            label(leaf).to_owned()
+        },
+        help,
+        value: current,
+        kind,
+        enabled,
+        category: category.to_owned(),
+    })
+}
+
+fn category_label(category: &str, english: bool) -> String {
+    if !english {
+        return category.to_owned();
+    }
+    match category {
+        "界面样式" => "Interface & style",
+        "终端列表与显示" => "Terminal list & display",
+        "自选与分组" => "Watchlist & groups",
+        "悬浮窗外观" => "Floating window appearance",
+        "显示列与顺序" => "Columns & order",
+        "交互与快捷键" => "Interaction & shortcuts",
+        "图表与悬停" => "Charts & hover",
+        _ => category,
+    }
+    .into()
 }
 
 pub(crate) fn set_value(config: &mut Config, key: &str, mut value: Value) -> Result<(), String> {
@@ -391,6 +579,71 @@ fn default_terminal_width(column: QuoteColumn) -> i32 {
     }
 }
 
+pub(crate) fn committed_sections_with_surface(
+    config: &Config,
+    interfaces: &[crate::ports::NetworkInterfaceChoice],
+    interface_error: Option<&str>,
+    surface: SettingsSurface,
+) -> Vec<SettingsSection> {
+    let mut sections = sections_with_surface(config, interfaces, interface_error, surface);
+    let value = serde_json::to_value(config).unwrap_or_default();
+    let existing: std::collections::BTreeSet<String> = sections
+        .iter()
+        .flat_map(|section| section.fields.iter().map(|field| field.key.clone()))
+        .collect();
+    const EXTRA_KEYS: &[&str] = &[
+        "appearance.blink_reminder_enabled",
+        "appearance.tray_tooltip_enabled",
+        "appearance.tray_icon_path",
+        "chart.market_breadth_enabled",
+        "watch.all_group_show_ungrouped_only",
+        "interaction.hotkey",
+        "interaction.market_breadth_hotkey",
+        "interaction.group_switch_hotkey_prefix",
+        "interaction.privacy_hotkey",
+        "interaction.peek_hotkey",
+    ];
+    let mut fields = Vec::new();
+    for key in EXTRA_KEYS {
+        if existing.contains(*key) {
+            continue;
+        }
+        let Some((group, leaf)) = key.split_once('.') else {
+            continue;
+        };
+        let Some(current) = value
+            .get(group)
+            .and_then(Value::as_object)
+            .and_then(|object| object.get(leaf))
+            .cloned()
+        else {
+            continue;
+        };
+        let kind = if current.is_boolean() {
+            FieldKind::Bool
+        } else {
+            FieldKind::Text
+        };
+        fields.push(SettingField {
+            key: (*key).to_owned(),
+            label: (*key).to_owned(),
+            help: String::new(),
+            value: current,
+            kind,
+            enabled: true,
+            category: String::new(),
+        });
+    }
+    if !fields.is_empty() {
+        sections.push(SettingsSection {
+            id: "__committed".into(),
+            title: "__committed".into(),
+            fields,
+        });
+    }
+    sections
+}
+
 fn is_hidden_field(field: &str) -> bool {
     matches!(
         field,
@@ -489,35 +742,35 @@ fn column_label(column: QuoteColumn, english: bool) -> &'static str {
     }
 }
 
-/// 判断设置键是否属于可恢复默认的视觉设置页面。
-pub(crate) fn is_reset_section_field(key: &str, section: &str) -> bool {
-    if !matches!(section, "style" | "list" | "chart") {
+/// 判断设置键是否属于当前 UI 变体可恢复默认的视觉设置页面。
+pub(crate) fn is_reset_section_field(key: &str, section: &str, surface: SettingsSurface) -> bool {
+    if !matches!(section, "ui" | "chart") {
         return false;
     }
     let defaults = Config::default();
-    sections_with_network_interfaces(&defaults, &[], None)
+    sections_with_surface(&defaults, &[], None, surface)
         .into_iter()
         .find(|item| item.id == section)
         .is_some_and(|section| {
             section.fields.iter().any(|field| {
                 field.key == key
-                    || (section.id == "list"
+                    || (section.id == "ui"
                         && key.starts_with("appearance.terminal_width_")
                         && field.key.starts_with("appearance.terminal_width_"))
             })
         })
 }
 
-/// 将指定视觉设置页面展示的设置恢复为默认值，保留其余设置不变。
-pub(crate) fn reset_section_defaults(config: &mut Config, section: &str) {
-    if !matches!(section, "style" | "list" | "chart") {
+/// 将当前 UI 变体的界面设置或图表设置恢复为默认值，保留其余设置不变。
+pub(crate) fn reset_section_defaults(config: &mut Config, section: &str, surface: SettingsSurface) {
+    if !matches!(section, "ui" | "chart") {
         return;
     }
     let defaults = Config::default();
-    let style = sections_with_network_interfaces(&defaults, &[], None)
+    let default_section = sections_with_surface(&defaults, &[], None, surface)
         .into_iter()
         .find(|item| item.id == section);
-    if let Some(section) = style {
+    if let Some(section) = default_section {
         for field in section.fields {
             if field.key.starts_with("appearance.terminal_width_") {
                 continue;
@@ -525,9 +778,20 @@ pub(crate) fn reset_section_defaults(config: &mut Config, section: &str) {
             let _ = set_value(config, &field.key, field.value);
         }
     }
-    if section == "list" {
-        config.appearance.terminal_column_order = defaults.appearance.terminal_column_order;
-        config.appearance.terminal_column_widths = defaults.appearance.terminal_column_widths;
+    if section == "ui" {
+        match surface {
+            SettingsSurface::Ratatui => {
+                config.appearance.terminal_column_order = defaults.appearance.terminal_column_order;
+                config.appearance.terminal_column_widths =
+                    defaults.appearance.terminal_column_widths;
+            }
+            SettingsSurface::GpuiKit => {
+                config.appearance.visible_columns = defaults.appearance.visible_columns;
+                config.appearance.column_order = defaults.appearance.column_order;
+                config.appearance.column_max_widths = defaults.appearance.column_max_widths;
+                config.appearance.column_widths = defaults.appearance.column_widths;
+            }
+        }
     }
     config.normalize();
 }
@@ -670,6 +934,42 @@ fn help(field: &str) -> &'static str {
             "全局隐藏时按住查看，松开后立即重新隐藏。Windows/macOS 默认为 Ctrl+Shift+Space。留空可禁用。"
         }
         "global_right_click_close" => "同一窗口按下与松开才关闭，拖动不关闭；穿透时主窗不响应。",
+        "opacity" => "整个悬浮窗的不透明度；悬停阅读时会临时提亮。",
+        "startup_show_floating_window" => "启动应用时显示悬浮窗。",
+        "language" => "界面语言；跟随系统会根据系统语言自动选择。",
+        "simple_mode_enabled" => "弱化涨跌颜色，仅保留指标列颜色。",
+        "blink_reminder_enabled" => "指标列变化时短暂闪烁提醒。",
+        "tray_tooltip_enabled" => "在系统托盘提示中显示行情；隐私遮挡时始终只显示应用名。",
+        "floating_window_always_on_top" => "悬浮窗保持在其他窗口上方。",
+        "transparent_background_enabled" => "启用悬浮窗透明背景。",
+        "transparent_background_opacity" => "透明背景的透明度百分比。",
+        "floating_window_font_family" => "悬浮窗字体名称；留空使用系统默认字体。",
+        "floating_window_font_size" => "0 使用默认字号。",
+        "floating_window_font_bold" => "使用粗体显示悬浮窗内容。",
+        "show_header" => "在悬浮窗顶部显示列标题。",
+        "show_grid" => "在悬浮窗行之间绘制网格线。",
+        "grid_color" => "悬浮窗网格线颜色。",
+        "bg_color" => "悬浮窗背景颜色。",
+        "text_color" => "普通文字颜色。",
+        "cost_line_color" => "图表成本线颜色。",
+        "up_color" => "上涨颜色。",
+        "down_color" => "下跌颜色。",
+        "flat_color" => "平盘颜色。",
+        "floating_window_padding_px" => "悬浮窗内容与边缘的间距（像素）。",
+        "tray_icon_path" => "留空使用内置托盘图标；可填写 PNG/ICO/JPEG 路径。",
+        "hotkey" => "全局切换悬浮窗显示/隐藏的快捷键；留空禁用。",
+        "market_breadth_hotkey" => "全局切换大盘行情窗口的快捷键；留空禁用。",
+        "hover_reading_enabled" => "鼠标停留在悬浮窗上时提亮并提高可读性。",
+        "hover_reading_delay_secs" => "鼠标进入悬浮窗后等待多久才启用阅读增强。",
+        "hover_reading_ui_mode" => "阅读增强使用的浅色或深色主题。",
+        "hover_reading_transparent_background_enabled" => "阅读增强时保留背景透明效果。",
+        "mouse_passthrough_enabled" => "未按住激活键时让鼠标穿透悬浮窗。",
+        "mouse_passthrough_activation_key" => "按住此键时临时恢复悬浮窗交互。",
+        "floating_window_double_click_stock_detail" => "双击悬浮窗行情行打开图表窗口。",
+        "timeline_chart_enabled" => "启用分时图。",
+        "timeline_chart_hover_delay_ms" => "悬停行情行后等待多久打开悬停图表。",
+        "market_breadth_enabled" => "在悬浮窗顶部显示涨跌家数对比条。",
+        "timeline_chart_fixed_range_enabled" => "分时图使用固定涨跌范围。",
         "debug_ignore_trading_time" => "调试时允许在非交易时间持续请求行情。",
         _ => "",
     }
@@ -707,11 +1007,15 @@ fn label(field: &str) -> &str {
         "language" => "语言",
         "blink_reminder_enabled" => "价格变动闪烁",
         "tray_tooltip_enabled" => "托盘行情提示",
+        "floating_window_always_on_top" => "悬浮窗置顶",
         "transparent_background_enabled" => "透明背景",
         "transparent_background_opacity" => "背景透明度",
         "floating_window_font_family" => "悬浮窗字体",
         "floating_window_font_size" => "字体大小（0 为默认）",
         "floating_window_font_bold" => "粗体",
+        "floating_window_padding_px" => "内边距",
+        "tray_icon_path" => "托盘图标",
+        "hotkey" => "悬浮窗全局快捷键",
         "show_header" => "显示表头",
         "show_grid" => "显示行网格",
         "grid_color" => "网格颜色",
@@ -720,7 +1024,7 @@ fn label(field: &str) -> &str {
         "column_order" => "列顺序",
         "column_max_widths" => "列最大宽度",
         "column_widths" => "保存的列宽",
-        "text_color" => "终端文字颜色",
+        "text_color" => "文字颜色",
         "up_color" => "上涨颜色",
         "down_color" => "下跌颜色",
         "flat_color" => "平盘颜色",
@@ -1032,16 +1336,11 @@ mod tests {
         config.watch.show_all_group = false;
 
         let defaults = Config::default();
-        reset_section_defaults(&mut config, "style");
+        reset_section_defaults(&mut config, "ui", SettingsSurface::Ratatui);
         assert_eq!(config.appearance.language, defaults.appearance.language);
         assert_eq!(config.appearance.terminal_theme, "dark");
         assert_eq!(config.appearance.terminal_font_size, 0);
         assert!(!config.appearance.terminal_bold);
-        // 只重置当前页面：列表与分组、图表和其他设置保持不变。
-        assert_eq!(config.appearance.terminal_visible_columns, vec![3, 9]);
-        assert_eq!(config.chart.daily_kline_days, 200);
-
-        reset_section_defaults(&mut config, "list");
         assert_eq!(
             config.appearance.terminal_visible_columns,
             defaults.appearance.terminal_visible_columns
@@ -1054,10 +1353,11 @@ mod tests {
             config.appearance.terminal_column_widths,
             defaults.appearance.terminal_column_widths
         );
-        assert_eq!(config.chart.daily_kline_days, 200);
         assert!(config.watch.show_all_group);
+        // 只重置 UI 分组：图表和其他设置保持不变。
+        assert_eq!(config.chart.daily_kline_days, 200);
 
-        reset_section_defaults(&mut config, "chart");
+        reset_section_defaults(&mut config, "chart", SettingsSurface::Ratatui);
         assert_eq!(config.chart.daily_kline_days, 60);
         assert_eq!(config.chart.daily_kline_ma_periods, vec![5, 10, 20]);
         assert_eq!(config.chart.timeline_chart_candle_style, "solid");
@@ -1069,14 +1369,24 @@ mod tests {
         assert_eq!(config.network.proxy_host, "proxy.local");
         assert!(is_reset_section_field(
             "appearance.terminal_font_size",
-            "style"
+            "ui",
+            SettingsSurface::Ratatui
         ));
-        assert!(is_reset_section_field("chart.daily_kline_days", "chart"));
+        assert!(is_reset_section_field(
+            "chart.daily_kline_days",
+            "chart",
+            SettingsSurface::Ratatui
+        ));
         assert!(is_reset_section_field(
             "appearance.terminal_visible_columns",
-            "list"
+            "ui",
+            SettingsSurface::Ratatui
         ));
-        assert!(!is_reset_section_field("refresh.poll_ms", "style"));
+        assert!(!is_reset_section_field(
+            "refresh.poll_ms",
+            "ui",
+            SettingsSurface::Ratatui
+        ));
     }
 
     #[test]
@@ -1119,15 +1429,16 @@ mod tests {
             [
                 ("refresh", "行情刷新"),
                 ("network", "网络与行情源"),
-                ("style", "界面样式"),
-                ("list", "列表与分组"),
+                ("ui", "终端样式"),
                 ("chart", "图表"),
                 ("sync", "Gist 同步"),
                 ("update", "更新"),
                 ("log", "日志"),
             ]
         );
-        assert!(!sections.iter().any(|section| section.id == "appearance"
+        assert!(!sections.iter().any(|section| section.id == "style"
+            || section.id == "list"
+            || section.id == "appearance"
             || section.id == "interaction"
             || section.id == "watch"));
         let field_keys = |id: &str| -> Vec<&str> {
@@ -1140,21 +1451,13 @@ mod tests {
                 .map(|field| field.key.as_str())
                 .collect()
         };
-        let style = field_keys("style");
-        assert!(style.iter().all(|key| key.starts_with("appearance.")));
+        let ui = field_keys("ui");
         for key in [
             "appearance.language",
             "appearance.terminal_theme",
             "appearance.terminal_font_size",
             "appearance.terminal_disguise_choice",
             "appearance.terminal_page_shortcut_modifier",
-        ] {
-            assert!(style.contains(&key), "{key}");
-        }
-        assert!(!style.contains(&"chart.daily_kline_days"));
-        assert!(!style.contains(&"appearance.terminal_visible_columns"));
-        let list = field_keys("list");
-        for key in [
             "appearance.terminal_visible_columns",
             "appearance.terminal_tone_columns",
             "appearance.terminal_show_header",
@@ -1162,8 +1465,34 @@ mod tests {
             "watch.show_other_group",
             "watch.show_all_group",
         ] {
-            assert!(list.contains(&key), "{key}");
+            assert!(ui.contains(&key), "{key}");
         }
+        assert!(!ui.contains(&"chart.daily_kline_days"));
+        assert!(!ui.contains(&"appearance.opacity"));
+        assert!(!ui.contains(&"interaction.hotkey"));
+        assert!(
+            sections
+                .iter()
+                .find(|section| section.id == "ui")
+                .unwrap()
+                .fields
+                .iter()
+                .any(|field| {
+                    field.key == "appearance.terminal_disguise_choice"
+                        && matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|(value, _)| value.as_str()).collect::<Vec<_>>() == vec!["off", "blank", "processes", "simple"])
+                })
+        );
+        let categories: Vec<&str> = sections
+            .iter()
+            .find(|section| section.id == "ui")
+            .unwrap()
+            .fields
+            .iter()
+            .map(|field| field.category.as_str())
+            .collect();
+        assert!(categories.contains(&"界面样式"));
+        assert!(categories.contains(&"终端列表与显示"));
+        assert!(categories.contains(&"自选与分组"));
         let chart = field_keys("chart");
         for key in [
             "chart.daily_kline_ma_periods",
@@ -1177,18 +1506,6 @@ mod tests {
         for key in ["network.user_agent_mode", "tdx.main_server_pool"] {
             assert!(network.contains(&key), "{key}");
         }
-        assert!(
-            sections
-                .iter()
-                .find(|section| section.id == "style")
-                .unwrap()
-                .fields
-                .iter()
-                .any(|field| {
-                    field.key == "appearance.terminal_disguise_choice"
-                        && matches!(&field.kind, FieldKind::Choice { options } if options.iter().map(|(value, _)| value.as_str()).collect::<Vec<_>>() == vec!["off", "blank", "processes", "simple"])
-                })
-        );
         let all_fields: Vec<_> = sections
             .iter()
             .flat_map(|section| &section.fields)
@@ -1217,6 +1534,93 @@ mod tests {
                 "{removed}"
             );
         }
+    }
+
+    #[test]
+    fn gpui_surface_groups_floating_settings_without_terminal_fields() {
+        let mut config = Config::default();
+        config.appearance.language = "zh_CN".into();
+        let sections = sections_with_surface(&config, &[], None, SettingsSurface::GpuiKit);
+        assert_eq!(
+            sections
+                .iter()
+                .find(|section| section.id == "ui")
+                .map(|section| section.title.as_str()),
+            Some("悬浮窗样式")
+        );
+        let ui = sections.iter().find(|section| section.id == "ui").unwrap();
+        let keys: Vec<&str> = ui.fields.iter().map(|field| field.key.as_str()).collect();
+        for key in [
+            "appearance.opacity",
+            "appearance.floating_window_always_on_top",
+            "appearance.visible_columns",
+            "appearance.column_order",
+            "interaction.hotkey",
+            "interaction.hover_reading_enabled",
+            "interaction.mouse_passthrough_enabled",
+            "interaction.privacy_hotkey",
+            "watch.show_other_group",
+            "chart.timeline_chart_hover_delay_ms",
+        ] {
+            assert!(keys.contains(&key), "{key}");
+        }
+        assert!(!keys.contains(&"chart.market_breadth_enabled"));
+        assert!(!keys.contains(&"interaction.hover_reading_transparent_background_enabled"));
+        for terminal_key in [
+            "appearance.terminal_theme",
+            "appearance.terminal_font_size",
+            "appearance.terminal_visible_columns",
+            "appearance.terminal_disguise_choice",
+            "appearance.terminal_width_1",
+            "appearance.terminal_page_shortcut_modifier",
+        ] {
+            assert!(!keys.contains(&terminal_key), "{terminal_key}");
+        }
+        let mut categories = Vec::new();
+        for field in &ui.fields {
+            if categories.last() != Some(&field.category) {
+                categories.push(field.category.clone());
+            }
+        }
+        assert_eq!(
+            categories,
+            [
+                "悬浮窗外观",
+                "显示列与顺序",
+                "交互与快捷键",
+                "分组与自选",
+                "图表与悬停"
+            ]
+        );
+    }
+
+    #[test]
+    fn gpui_ui_reset_restores_floating_defaults_without_terminal_fields() {
+        let mut config = Config::default();
+        let defaults = Config::default();
+        config.appearance.opacity = 0.4;
+        config.appearance.terminal_theme = "light".into();
+        config.appearance.visible_columns.insert(0, true);
+        config.interaction.hover_reading_delay_secs = 5.;
+        config.watch.show_all_group = false;
+        config.chart.market_breadth_enabled = false;
+        config.chart.daily_kline_days = 200;
+
+        reset_section_defaults(&mut config, "ui", SettingsSurface::GpuiKit);
+        assert_eq!(config.appearance.opacity, defaults.appearance.opacity);
+        assert_eq!(
+            config.appearance.visible_columns,
+            defaults.appearance.visible_columns
+        );
+        assert_eq!(
+            config.interaction.hover_reading_delay_secs,
+            defaults.interaction.hover_reading_delay_secs
+        );
+        assert!(config.watch.show_all_group);
+        assert!(!config.chart.market_breadth_enabled);
+        // Removed, terminal-only and non-UI settings are untouched by GPUI reset.
+        assert_eq!(config.appearance.terminal_theme, "light");
+        assert_eq!(config.chart.daily_kline_days, 200);
     }
 
     #[test]

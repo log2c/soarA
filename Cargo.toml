@@ -7,12 +7,13 @@ members = [
     "crates/infrastructure",
     "crates/platform",
     "crates/ui-ratatui",
+    "crates/ui-gpui",
     "apps/soara",
 ]
 default-members = ["apps/soara"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3-beta.2"
 edition = "2024"
 rust-version = "1.100"
 authors = ["soarA contributors"]
@@ -26,6 +27,7 @@ soara-tdx = { path = "crates/tdx" }
 soara-infrastructure = { path = "crates/infrastructure" }
 soara-platform = { path = "crates/platform" }
 soara-ui-ratatui = { path = "crates/ui-ratatui" }
+soara-ui-gpui-kit = { path = "crates/ui-gpui" }
 # 通达信协议库。Cargo.lock 锁定 rust-rewrite 上的具体提交，只有 `cargo update -p tdx`
 # 才会移动；升级步骤见 docs/rust-development.md。
 tdx = { git = "https://github.com/log2c/tdx.git", branch = "rust-rewrite", default-features = false, features = ["client"] }
@@ -46,6 +48,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 tempfile = "3"
+# GPUI Kit is only enabled by the `ui-gpui-kit` application feature.
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 [profile.dev]
 # 保留行号与函数名（panic 回溯、断点可用），但不生成完整变量/类型信息，显著缩小 PDB 与增量产物。

@@ -373,6 +373,17 @@ fn columns_for(config: &Config, terminal: bool) -> Vec<ColumnView> {
                 id: idu,
                 title: titles.get(idu)?.to_string(),
                 visible,
+                width: if terminal {
+                    0.
+                } else {
+                    config
+                        .appearance
+                        .column_widths
+                        .get(id)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(0) as f32
+                },
                 max_width: width.max(0) as f32,
                 tone_enabled,
             })
@@ -491,6 +502,28 @@ mod tests {
             .collect();
         tone_columns.sort();
         assert_eq!(tone_columns, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn floating_column_widths_keep_adaptive_defaults_and_terminal_widths_independent() {
+        let mut config = Config::default();
+        assert!(
+            columns(&config)
+                .iter()
+                .all(|column| column.width == 0. && column.max_width == 0.)
+        );
+        config.appearance.column_widths.insert(1, 120);
+        config.appearance.column_max_widths.insert(1, 160);
+        let floating = columns(&config)
+            .into_iter()
+            .find(|column| column.id == 1)
+            .unwrap();
+        assert_eq!((floating.width, floating.max_width), (120., 160.));
+        let terminal = terminal_columns(&config)
+            .into_iter()
+            .find(|column| column.id == 1)
+            .unwrap();
+        assert_eq!((terminal.width, terminal.max_width), (0., 16.));
     }
 
     #[test]

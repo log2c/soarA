@@ -22,8 +22,16 @@ jobs:
           # 固定 ARM64 镜像，避免 latest 迁移造成环境与 runner 供给变化。
           - os: macos-15
             target: aarch64-apple-darwin
+            variant: ratatui
+          - os: macos-15
+            target: aarch64-apple-darwin
+            variant: gpui-kit
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            variant: ratatui
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            variant: gpui-kit
     runs-on: ${{ matrix.os }}
     env:
       # CI 每次都是全新缓存，增量编译只会让 target 缓存体积翻倍。
@@ -36,9 +44,17 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
-      - name: Build native application
+          key: ${{ matrix.target }}-${{ matrix.variant }}
+      - name: Build Ratatui application
+        if: matrix.variant == 'ratatui'
         run: cargo build -p soara --locked --target ${{ matrix.target }}
+      - name: Build GPUI Kit application
+        if: matrix.variant == 'gpui-kit'
+        run: cargo build -p soara --locked --target ${{ matrix.target }} --no-default-features --features ui-gpui-kit
       # 业务与适配层回归统一在这里跑；发布任务只负责构建产物。
       - name: Business and terminal UI regression
+        if: matrix.variant == 'ratatui'
         run: cargo test -p soara -p soara-domain -p soara-application -p soara-tdx -p soara-infrastructure -p soara-platform -p soara-ui-ratatui --locked --target ${{ matrix.target }}
+      - name: Business and GPUI Kit regression
+        if: matrix.variant == 'gpui-kit'
+        run: cargo test -p soara -p soara-domain -p soara-application -p soara-tdx -p soara-infrastructure -p soara-platform -p soara-ui-gpui-kit --locked --target ${{ matrix.target }} --no-default-features --features soara/ui-gpui-kit

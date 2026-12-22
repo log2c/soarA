@@ -46,16 +46,31 @@ case "${1:-}" in
     [[ "$TAG" == "$EXPECTED_TAG" ]] || die 'Tag does not match the workspace version'
     [[ "$(git rev-parse HEAD)" == "$SHA" ]] || die 'Publishing checkout differs from build commit'
     directory="${ASSET_DIR:?}"
-    names=("SoarA-linux-release-$TAG-x86_64.zip" "SoarA-macos-release-$TAG-arm64.zip" "SoarA-windows-release-$TAG-x86_64.zip")
+    names=(
+      "SoarA-linux-ratatui-release-$TAG-x86_64.zip"
+      "SoarA-macos-ratatui-release-$TAG-arm64.zip"
+      "SoarA-windows-ratatui-release-$TAG-x86_64.zip"
+      "SoarA-macos-gpui-kit-release-$TAG-arm64.zip"
+      "SoarA-windows-gpui-kit-release-$TAG-x86_64.zip"
+    )
     shopt -s nullglob
     archives=("$directory"/*.zip)
-    [[ "${#archives[@]}" -eq 3 ]] || die 'Expected exactly three platform ZIPs'
-    for name in "${names[@]}"; do [[ -s "$directory/$name" ]] || die "Missing or empty asset: $name"; done
+    [[ "${#archives[@]}" -eq "${#names[@]}" ]] || die 'Expected exactly five platform/variant ZIPs'
+    for name in "${names[@]}"; do [[ -f "$directory/$name" && -s "$directory/$name" ]] || die "Missing or empty asset: $name"; done
     check_remote_tag
     # A failed API query is fatal, rather than interpreted as a missing release.
     release_id="$(gh api --paginate "repos/${GITHUB_REPOSITORY:?}/releases" --jq '.[] | select(.tag_name == env.RELEASE_TAG) | .id')"
     existing=''
-    if [[ -n "$release_id" ]]; then existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"; fi
+    if [[ -n "$release_id" ]]; then
+      existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+      for existing_name in $existing; do
+        expected=0
+        for name in "${names[@]}"; do
+          if [[ "$existing_name" == "$name" ]]; then expected=1; break; fi
+        done
+        [[ "$expected" -eq 1 ]] || die "Unexpected existing release asset: $existing_name"
+      done
+    fi
     temporary="$(mktemp -d)"
     trap 'rm -rf -- "$temporary"' EXIT
     missing=()
@@ -103,6 +118,8 @@ case "${1:-}" in
     for name in "${missing[@]}"; do gh release upload "$TAG" "$directory/$name"; done
     check_remote_tag
     final="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+    final_count="$(grep -c . <<< "$final" || true)"
+    [[ "$final_count" -eq "${#names[@]}" ]] || die 'Published release does not contain exactly five assets'
     for name in "${names[@]}"; do grep -Fxq -- "$name" <<< "$final" || die "Missing published asset: $name"; done
     if [[ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" == true ]]; then gh release edit "$TAG" --draft=false; fi
     printf 'Published or verified %s at %s\n' "$TAG" "$SHA"

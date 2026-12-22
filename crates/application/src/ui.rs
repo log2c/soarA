@@ -55,6 +55,9 @@ pub struct ColumnView {
     pub id: usize,
     pub title: String,
     pub visible: bool,
+    /// Fixed floating column width in logical pixels; zero uses measured content.
+    #[serde(default)]
+    pub width: f32,
     pub max_width: f32,
     #[serde(default)]
     pub tone_enabled: bool,
@@ -463,6 +466,14 @@ pub enum FieldKind {
     MultiChoice { options: Vec<(String, String)> },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsSurface {
+    #[default]
+    Ratatui,
+    GpuiKit,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SettingField {
     pub key: String,
@@ -471,6 +482,9 @@ pub struct SettingField {
     pub value: Value,
     pub kind: FieldKind,
     pub enabled: bool,
+    /// Category heading inside a grouped UI settings page.
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
