@@ -19,8 +19,11 @@ $Executable = Join-Path $ProjectRoot "target/$RustTarget/release/soara.exe"
 if (!(Test-Path $Executable)) { throw "Executable is missing: $Executable" }
 $VariantMetadata = New-TemporaryFile
 try {
-    & $Executable --write-build-variant $VariantMetadata.FullName
-    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the built UI variant.' }
+    # GUI-subsystem programs may return before PowerShell sets LASTEXITCODE.
+    # Wait for the actual process before reading its metadata file or exit code.
+    $ProbeArgs = @('--write-build-variant', ('"' + $VariantMetadata.FullName + '"'))
+    $Probe = Start-Process -FilePath $Executable -ArgumentList $ProbeArgs -Wait -PassThru -WindowStyle Hidden
+    if ($Probe.ExitCode -ne 0) { throw "Could not inspect the built UI variant (exit $($Probe.ExitCode))." }
     $BuiltVariant = (Get-Content -Raw $VariantMetadata.FullName).Trim()
     if ($BuiltVariant -ne $Variant) {
         throw "Built UI variant '$BuiltVariant' does not match requested variant '$Variant'."
