@@ -65,9 +65,10 @@ pub(crate) fn reopen_console_stdio() -> Result<()> {
         let mut mode = 0;
         // SAFETY: this module owns an open console device handle. SetStdHandle
         // retains it for the process lifetime; close only if installation fails.
-        if unsafe { GetConsoleMode(handle, &mut mode) } == 0
-            || unsafe { SetStdHandle(kind as u32, handle) } == 0
-        {
+        let installed = unsafe {
+            GetConsoleMode(handle, &mut mode) != 0 && SetStdHandle(kind as u32, handle) != 0
+        };
+        if !installed {
             let error = std::io::Error::last_os_error();
             // SAFETY: a failed standard-handle installation did not transfer ownership.
             unsafe { CloseHandle(handle) };
@@ -222,8 +223,8 @@ mod tests {
         }
         let text: Vec<_> = "SoarA console output test\r\n".encode_utf16().collect();
         let mut written = 0;
-        // SAFETY: the buffer contains exactly text.len() UTF-16 units and output is a console handle.
         assert_ne!(
+            // SAFETY: the UTF-16 buffer has text.len() units and output is a live console handle.
             unsafe {
                 WriteConsoleW(
                     output,
