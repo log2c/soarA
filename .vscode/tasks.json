@@ -26,7 +26,7 @@
         "kind": "build",
         "isDefault": true
       },
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     },
     {
       "label": "Rust: Build (release)",
@@ -41,29 +41,7 @@
         "--locked"
       ],
       "group": "build",
-      "problemMatcher": ["$codelldb-rustc"]
-    },
-    {
-      "label": "Rust: Build (release with symbols)",
-      "detail": "在独立目录保留 release 调试符号，不影响正常发布产物。",
-      "type": "process",
-      "command": "rustup",
-      "args": [
-        "run", "1.100.0", "cargo", "build",
-        "--package", "soara",
-        "--bin", "soara",
-        "--release",
-        "--target-dir", "${workspaceFolder}/target/vscode-release",
-        "--locked"
-      ],
-      "options": {
-        "env": {
-          "CARGO_PROFILE_RELEASE_DEBUG": "2",
-          "CARGO_PROFILE_RELEASE_STRIP": "none"
-        }
-      },
-      "group": "build",
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     },
     {
       "label": "Rust: Check",
@@ -73,7 +51,7 @@
         "run", "1.100.0", "cargo", "check",
         "--workspace", "--all-targets", "--locked"
       ],
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     },
     {
       "label": "Rust: Test",
@@ -87,7 +65,7 @@
         "kind": "test",
         "isDefault": true
       },
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     },
     {
       "label": "Rust: Clippy",
@@ -98,7 +76,7 @@
         "--workspace", "--all-targets", "--locked",
         "--", "-D", "warnings"
       ],
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     },
     {
       "label": "Rust: Format check",
@@ -127,7 +105,7 @@
           "RUST_BACKTRACE": "1"
         }
       },
-      "problemMatcher": ["$codelldb-rustc"]
+      "problemMatcher": ["$rustc"]
     }
   ]
 }

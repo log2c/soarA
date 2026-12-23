@@ -98,6 +98,23 @@ cargo test -p soara-tdx -p soara-infrastructure -p soara-platform --locked
 
 测试使用本地模拟服务器、固定报文和临时目录，不要求真实 Gist 或行情服务器响应。真实行情连接诊断独立执行。
 
+### 本地磁盘占用
+
+`[profile.dev]` 关闭调试信息与增量编译，dev/test 产物不再包含符号和 `target/debug/incremental` 缓存；代价是改动后重编译略慢、panic 回溯无行号。需要时临时开启：
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=1 cargo test -p soara-application --locked
+```
+
+Cargo 不会自动清理 `target/`，切换 UI 变体、release 构建和打包都会累积产物。定期回收（始终保留 `target/vscode` 隔离运行数据）：
+
+```sh
+bash scripts/clean-local.sh        # 保留 target/debug，删除 release/交叉目标/打包产物/incremental
+bash scripts/clean-local.sh --all  # 连 target/debug 一起删除
+```
+
+尽量只构建当前所需的变体与 crate（如 `cargo test -p soara-domain`），避免频繁交替 `--workspace` 与不同 feature 组合导致依赖重复编译出多份产物。
+
 ## 自动更新与重启
 
 服务组装层按编译 feature 选择 `UiVariant` 及 `UpdateLaunchMode`，前者限定发布资产，后者随 helper 元数据传递并控制重启。仅接受发布流程提供的五个平台/架构/变体组合。打包脚本通过 `--write-build-variant <临时文件>` 校验实际编译变体，Windows GUI 构建也不依赖标准输出；`--no-build` 同样校验。

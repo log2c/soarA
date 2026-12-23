@@ -52,12 +52,11 @@ tempfile = "3"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 
 [profile.dev]
-# 保留行号与函数名（panic 回溯、断点可用），但不生成完整变量/类型信息，显著缩小 PDB 与增量产物。
-debug = "line-tables-only"
-
-[profile.dev.package."*"]
-# 第三方依赖不带调试信息，是 dev 产物体积的最大来源。
+# 本地以 AI 驱动编码为主、不做断点调试：不生成调试信息，并关闭增量编译，
+# 避免 target/debug/incremental 与带符号的测试二进制占用数 GB 磁盘。
+# panic 回溯仍保留函数名；需要行号时可临时设 CARGO_PROFILE_DEV_DEBUG=line-tables-only。
 debug = false
+incremental = false
 
 [profile.release]
 lto = "thin"
