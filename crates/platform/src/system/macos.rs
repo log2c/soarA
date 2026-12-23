@@ -1,10 +1,26 @@
 //! macOS bundle and URL/path integration for packaged terminal releases.
 use crate::{Error, Result};
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSBundle, NSString, NSURL};
 use std::path::Path;
 
+/// Resolve the executable declared by `CFBundleExecutable`.
+///
+/// A LaunchServices launch must exec the real binary: when the bundle entry
+/// point is a shell wrapper that `exec`s the binary, the process keeps the
+/// wrapper's launch context and AppKit never lays out the menu bar status
+/// item, so the tray icon stays invisible. Ratatui packages still point at
+/// the terminal launcher because they need Terminal.app.
 pub(crate) fn bundle_executable(bundle: &Path) -> std::path::PathBuf {
+    if bundle.join("Contents/Info.plist").is_file() {
+        if let Some(name) = bundle
+            .to_str()
+            .and_then(|path| NSBundle::bundleWithPath(&NSString::from_str(path)))
+            .and_then(|bundle| bundle.executablePath())
+        {
+            return std::path::PathBuf::from(name.to_string());
+        }
+    }
     bundle.join("Contents/MacOS/SoarA")
 }
 

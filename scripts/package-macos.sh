@@ -135,7 +135,11 @@ metadata = {
 if sys.argv[5] == 'gpui-kit':
     # GPUI Kit is a tray-first desktop app. LSUIElement keeps a floating-only
     # launch out of the Dock; the UI switches to Regular while a normal window is visible.
+    # Launch the real binary instead of the shell launcher: a wrapper that
+    # execs the binary leaves AppKit without a LaunchServices app context, so
+    # macOS never lays out the menu bar status item and the tray stays hidden.
     metadata.update({
+        'CFBundleExecutable':'soara-bin',
         'LSUIElement':True, 'NSHighResolutionCapable':True,
         'NSPrincipalClass':'NSApplication',
     })
