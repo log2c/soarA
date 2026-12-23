@@ -39,31 +39,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # 托管 runner（尤其 macOS arm64）容量紧张时会排队甚至无法分配机器；
+        # 每个平台只占用一台 runner，在同一 job 内顺序构建打包全部 UI 变体，
+        # 并复用变体间共享的依赖编译。GPUI Kit 不发布 Linux。
         include:
-          # macOS arm64 托管 runner 经常排队拿不到机器；两个 macOS 变体合并到
-          # 同一 runner 顺序构建打包，只占用一台 macOS 机器并复用共享依赖。
           - os: macos-15
             arch: arm64
             target: aarch64-apple-darwin
             package_platform: macos
-            variant: all
             variants: 'ratatui gpui-kit'
-          # GPUI Kit 仅发布 macOS arm64 与 Windows x86_64；Ratatui 额外发布 Linux。
           - os: windows-latest
             arch: x86_64
             target: x86_64-pc-windows-msvc
             package_platform: windows
-            variant: ratatui
+            variants: 'ratatui gpui-kit'
           - os: ubuntu-24.04
             arch: x86_64
             target: x86_64-unknown-linux-gnu
             package_platform: linux
-            variant: ratatui
-          - os: windows-latest
-            arch: x86_64
-            target: x86_64-pc-windows-msvc
-            package_platform: windows
-            variant: gpui-kit
+            variants: 'ratatui'
     runs-on: ${{ matrix.os }}
     env:
       SOARA_TAG: ${{ needs.resolve-release.outputs.tag }}
@@ -87,29 +81,27 @@ jobs:
       # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建。
       - name: Format check
         run: cargo fmt --all -- --check
-      - name: Build Ratatui release
-        if: runner.os != 'macOS' && matrix.variant == 'ratatui'
-        run: cargo build -p soara --release --locked --target ${{ matrix.target }}
-      - name: Build GPUI Kit release
-        if: runner.os != 'macOS' && matrix.variant == 'gpui-kit'
-        run: cargo build -p soara --release --locked --target ${{ matrix.target }} --no-default-features --features ui-gpui-kit
-      # 两个变体输出同一个可执行文件路径，必须逐个构建并立即打包。
+      # 各变体输出同一个可执行文件路径，必须逐个构建并立即打包；
+      # 打包脚本自行构建，并校验产物的 UI 变体与请求一致。
       - name: Build and package macOS
         if: runner.os == 'macOS'
         run: |
           for variant in ${{ matrix.variants }}; do
             bash scripts/package-macos.sh '${{ matrix.arch }}' "$variant"
           done
-      - name: Package Linux
+      - name: Build and package Linux
         if: runner.os == 'Linux'
-        run: bash scripts/package-linux.sh '${{ matrix.arch }}' --no-build
-      - name: Package Windows
+        run: bash scripts/package-linux.sh '${{ matrix.arch }}'
+      - name: Build and package Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Variant '${{ matrix.variant }}' -NoBuild
+        run: |
+          foreach ($Variant in '${{ matrix.variants }}'.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+            ./scripts/package-windows.ps1 -Variant $Variant
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: SoarA-${{ matrix.package_platform }}-${{ matrix.variant }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}
+          name: SoarA-${{ matrix.package_platform }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}
           path: target/package/SoarA-${{ matrix.package_platform }}-*-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 9
