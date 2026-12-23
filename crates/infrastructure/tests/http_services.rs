@@ -668,6 +668,7 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
     let snapshot = client.fetch(&credentials, &token).await.unwrap();
     assert!(snapshot.content.contains("tdx:main:1:600519"));
     assert_eq!(snapshot.updated_at, "2026-12-08T01:02:03Z");
+    assert_eq!(snapshot.file_name, "WATCHLIST.YAML");
     let uploaded = client
         .upload(&credentials, &snapshot.content, &token)
         .await
@@ -689,6 +690,71 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
             .unwrap()
             .contains("tdx:main:1:600519")
     );
+}
+
+#[tokio::test]
+async fn gist_upload_reuses_the_remote_file_name_case() {
+    let mut fetch = Reply::json(json!({
+        "updated_at": "2026-12-08T01:02:03Z",
+        "files": {"Watchlist.YAML": {"content": "version: 1\nstocks: []\n"}}
+    }));
+    fetch
+        .headers
+        .push(("ETag".into(), "\"fixture-etag\"".into()));
+    let patch = Reply::json(json!({"updated_at": "2026-12-08T02:03:04Z"}));
+    let server = MockServer::start(vec![fetch, patch]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let credentials = GistCredentials::new("fixture-id", "fixture-token").unwrap();
+    let uploaded = client
+        .upload_if_unchanged(
+            &credentials,
+            "version: 1\nstocks: []",
+            Some("2026-12-08T01:02:03Z"),
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded.file_name, "Watchlist.YAML");
+    let calls = server.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].method, "PATCH");
+    assert_eq!(
+        calls[1].headers.get("if-match").map(String::as_str),
+        Some("\"fixture-etag\"")
+    );
+    let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert!(body["files"].get("Watchlist.YAML").is_some());
+    assert!(body["files"].get("watchlist.yaml").is_none());
+}
+
+#[tokio::test]
+async fn gist_upload_skips_weak_etag_if_match() {
+    let mut fetch = Reply::json(json!({
+        "updated_at": "2026-12-08T01:02:03Z",
+        "files": {"watchlist.yaml": {"content": "version: 1\nstocks: []\n"}}
+    }));
+    fetch
+        .headers
+        .push(("ETag".into(), "W/\"weak-etag\"".into()));
+    let patch = Reply::json(json!({"updated_at": "2026-12-08T02:03:04Z"}));
+    let server = MockServer::start(vec![fetch, patch]).await;
+    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+    let credentials = GistCredentials::new("fixture-id", "fixture-token").unwrap();
+    client
+        .upload_if_unchanged(
+            &credentials,
+            "version: 1\nstocks: []",
+            Some("2026-12-08T01:02:03Z"),
+            Some("W/\"weak-etag\""),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let calls = server.finish().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].method, "PATCH");
+    assert!(!calls[1].headers.contains_key("if-match"));
 }
 
 #[tokio::test]

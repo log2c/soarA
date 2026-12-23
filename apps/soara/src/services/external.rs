@@ -79,6 +79,7 @@ impl Services {
             updated_at: uploaded.updated_at.clone(),
             etag: uploaded.etag,
             html_url: uploaded.html_url,
+            file_name: uploaded.file_name,
         };
         *lock(&self.inner.remote) = Some(remote);
         Ok(RemoteData {
