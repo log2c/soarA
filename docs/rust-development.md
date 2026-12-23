@@ -77,7 +77,7 @@ GPUI Kit 桌面操作：
 - 托盘左键切换悬浮窗；右键菜单包含显示/隐藏悬浮窗、隐藏/恢复全部窗口、大盘详情、打开设置、重新加载、重置窗口位置、打开数据/日志/配置目录、退出。关闭任意窗口只关闭该窗口且不退出进程，所有窗口关闭后仍驻留托盘；从托盘“退出”或应用层 `Quit` 结束进程。
 - 默认隐私热键 `Ctrl+Shift+H` 隐藏/恢复全部窗口，`Ctrl+Shift+Space` 遮挡期间临时窥视。`interaction.hotkey`、`interaction.market_breadth_hotkey`、`interaction.group_switch_hotkey_prefix` 等已有配置可注册全局热键；分组热键按当前可见分组（含可选“其它”“所有”）顺序映射 `F1`–`F10`。
 - 设置窗左侧导航来自应用快照：固定管理页、SoarA 当前 `SettingsSection` 列表和“关于 soarA”；普通字段/选项/多选/数字/颜色/密钥均按 schema 生成，应用层仍是校验和持久化的唯一入口。悬浮窗样式页在同一页内按“悬浮窗外观 / 显示列与顺序 / 交互与快捷键 / 分组与自选 / 图表与悬停”分组，包含完整悬浮窗外观（默认不透明度 50%）、显示列管理、交互与热键、分组显示行为和悬浮图表开关，不显示终端专用设置；快捷键字段点击后直接按下组合键录制并立即保存，Esc 取消，Backspace/Delete 清除，分组快捷键前缀通过按下修饰键组合录制。“恢复本节默认值”仅恢复当前 UI 组。自选股票页提供置顶/上移/下移/置底按钮，使用现有 `WatchMutation::Reorder` 调整自选顺序并点击“保存自选”写入。关于页提供检查更新、打开数据/日志目录、导出诊断和系统文件选择器导入旧版 `data.yaml`；选择器仅允许选一个文件，取消不发送导入命令，等待选择期间禁用重复打开。
-- macOS GPUI Kit 包通过 `Info.plist` 的 `LSUIElement` 以托盘应用启动，展示大盘/设置/图表/更新等常规窗口时由窗口协调器切换为 Regular 激活策略；Ratatui 包保持原有终端应用方式。Windows/macOS 托盘默认使用打包内的 `icon-runtime.png`，自定义 `appearance.tray_icon_path` 仍按平台路径解析。
+- macOS GPUI Kit 包通过 `Info.plist` 的 `LSUIElement` 以托盘应用启动，展示大盘/设置/图表/更新等常规窗口时由窗口协调器切换为 Regular 激活策略；Ratatui 包保持原有终端应用方式。Windows/macOS 托盘默认使用打包内的单色图标 `tray-runtime.png`（macOS 按模板图标随菜单栏深浅模式自动变色），自定义 `appearance.tray_icon_path` 仍按平台路径解析。
 
 “摸鱼伪装 / 简洁模式”是单个选择器：关闭、空白、top/ps、简洁模式。新配置默认关闭，只遮蔽行情首页；首页按 `h` 开关伪装。首页按住空格可临时显示真实行情；支持松开事件的终端会立即恢复；传统终端通常不发送松开事件，会在最后一次空格输入后约 800 毫秒恢复，按住时由键盘重复输入续期。设置等其他页面不被遮蔽。终端默认深色主题、实体蜡烛图，默认显示“名称、价格、涨跌幅、涨跌额、涨速、成本收益”列；主题可选自动、浅色、深色或自定义，显示列可配置默认文字色或涨跌颜色。
 
@@ -146,7 +146,7 @@ Linux x86_64 仅提供 Ratatui：
 bash scripts/package-linux.sh x86_64
 ```
 
-打包脚本默认构建所选 UI 变体；若使用 macOS 的 `--no-build` 或 Windows 的 `-NoBuild`，请先用上面的 Cargo feature 命令构建相同变体。归档写入 `target/package/`，命名为 `SoarA-<platform>-<variant>-release-<tag>-<arch>.zip`。macOS Ratatui 应用会打开 Terminal.app 运行 TUI；GPUI Kit 应用直接启动二进制，其 `Info.plist` 额外设置 `LSUIElement`、`NSHighResolutionCapable` 与 `NSPrincipalClass=NSApplication` 以支持托盘式启动。两种变体均将 `icon-runtime.png` 随包分发，供 GPUI Kit 托盘默认图标解析。默认签名为 ad-hoc 签名，不是 Developer ID 签名，也未经公证。Windows 用户需根据运行环境检查系统运行库要求。
+打包脚本默认构建所选 UI 变体；若使用 macOS 的 `--no-build` 或 Windows 的 `-NoBuild`，请先用上面的 Cargo feature 命令构建相同变体。归档写入 `target/package/`，命名为 `SoarA-<platform>-<variant>-release-<tag>-<arch>.zip`。macOS Ratatui 应用会打开 Terminal.app 运行 TUI；GPUI Kit 应用直接启动二进制，其 `Info.plist` 额外设置 `LSUIElement`、`NSHighResolutionCapable` 与 `NSPrincipalClass=NSApplication` 以支持托盘式启动。两种变体均将 `icon-runtime.png` 作为应用图标、`tray-runtime.png` 作为托盘图标随包分发。默认签名为 ad-hoc 签名，不是 Developer ID 签名，也未经公证。Windows 用户需根据运行环境检查系统运行库要求。
 
 
 ## 发布

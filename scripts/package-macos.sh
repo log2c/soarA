@@ -113,6 +113,7 @@ chmod 755 "$BUNDLE/Contents/MacOS/SoarA" "$BUNDLE/Contents/MacOS/soara-bin"
 cp "$PROJECT_ROOT/LICENSE" "$BUNDLE/Contents/Resources/LICENSE"
 cp "$PROJECT_ROOT/crates/tdx/LICENSE" "$BUNDLE/Contents/Resources/gotdx-LICENSE.txt"
 cp "$PROJECT_ROOT/assets/icons/icon-runtime.png" "$BUNDLE/Contents/Resources/icon-runtime.png"
+cp "$PROJECT_ROOT/assets/icons/tray-runtime.png" "$BUNDLE/Contents/Resources/tray-runtime.png"
 ICONSET="$STAGING_DIR/SoarA.iconset"
 mkdir -p "$ICONSET"
 for ICON_SIZE in 16 32 128 256 512; do

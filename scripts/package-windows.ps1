@@ -41,6 +41,7 @@ Copy-Item $Executable (Join-Path $Bundle 'SoarA.exe')
 Copy-Item (Join-Path $ProjectRoot 'LICENSE') (Join-Path $Bundle 'LICENSE')
 Copy-Item (Join-Path $ProjectRoot 'crates/tdx/LICENSE') (Join-Path $Bundle 'gotdx-LICENSE.txt')
 Copy-Item (Join-Path $ProjectRoot 'assets/icons/icon-runtime.png') (Join-Path $Bundle 'icon-runtime.png')
+Copy-Item (Join-Path $ProjectRoot 'assets/icons/tray-runtime.png') (Join-Path $Bundle 'tray-runtime.png')
 $Label = if ($env:SOARA_TAG) { $env:SOARA_TAG } else { 'v' + $Version }
 $Label = $Label -replace '[^A-Za-z0-9._-]', '-'
 $Archive = Join-Path $PackageRoot "SoarA-windows-$Variant-release-$Label-x86_64.zip"

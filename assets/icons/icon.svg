@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Candlestick chart with rising arrow"><defs><clipPath id="tile"><rect x="72" y="72" width="880" height="880" rx="196" ry="196"/></clipPath></defs>
+  <g clip-path="url(#tile)"><rect width="1024" height="1024" fill="#12161f"/></g>
+
+  <!-- Padding around artwork so rounded-corner clipping does not cut shapes -->
+  <g transform="translate(512 512) scale(0.82) translate(-512 -512)">
+
+  <!-- Rising arrow -->
+  <polygon fill="#fd0101" points="
+    873.6,10.9
+    741.6,57.0
+    771.5,67.2
+    776.5,69.8
+    500.5,286.3
+    390.5,374.4
+    233.5,247.2
+    152.5,186.2
+    141.2,180.0
+    208.9,246.5
+    386.5,408.2
+    441.5,362.3
+    509.5,308.2
+    718.5,151.2
+    805.5,87.9
+    829.5,127.4
+  "/>
+
+  <!-- Green candlestick -->
+  <g fill="#03ae16">
+    <rect x="209.2" y="384.3" width="17.6" height="71.9"/>
+    <rect x="144.4" y="456.2" width="146.0" height="271.1"/>
+    <rect x="209.2" y="727.3" width="17.7" height="71.0"/>
+  </g>
+
+  <!-- Red candlesticks -->
+  <g fill="#fd0101">
+    <!-- Candle 1 -->
+    <rect x="382.8" y="695.7" width="18.0" height="43.7"/>
+    <rect x="316.7" y="739.4" width="149.6" height="44.1"/>
+    <rect x="382.8" y="783.5" width="18.1" height="219.2"/>
+
+    <!-- Candle 2 -->
+    <rect x="553.2" y="529.3" width="18.6" height="52.7"/>
+    <rect x="487.6" y="582.0" width="150.1" height="190.2"/>
+    <rect x="553.2" y="772.2" width="18.7" height="75.9"/>
+
+    <!-- Candle 3 -->
+    <rect x="726.5" y="185.1" width="18.1" height="52.8"/>
+    <rect x="661.4" y="237.9" width="149.1" height="309.1"/>
+    <rect x="726.5" y="547.0" width="18.1" height="67.8"/>
+  </g>
+
+  </g>
+</svg>

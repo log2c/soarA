@@ -970,14 +970,23 @@ fn tray_source(value: &str) -> soara_platform::tray::TrayIconSource {
             }
         });
     if value.is_empty() {
+        // macOS draws the menu bar extra as a template image, so it ships the
+        // monochrome artwork and recolors it for light and dark menu bars.
+        // Windows keeps the colored candlestick tile, which reads on a light taskbar.
+        let filename = if cfg!(target_os = "macos") {
+            "tray-runtime.png"
+        } else {
+            "icon-runtime.png"
+        };
         if let Some(resources) = bundled
-            && resources.join("icon-runtime.png").exists()
+            && resources.join(filename).exists()
         {
-            return TrayIconSource::File(resources.join("icon-runtime.png"));
+            return TrayIconSource::File(resources.join(filename));
         }
         return TrayIconSource::File(
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../assets/icons/icon-runtime.png"),
+                .join("../../assets/icons")
+                .join(filename),
         );
     }
     if value.starts_with(":/") {
