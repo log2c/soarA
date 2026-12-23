@@ -70,6 +70,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       SOARA_TAG: ${{ needs.resolve-release.outputs.tag }}
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,16 +80,14 @@ jobs:
           toolchain: '1.100.0'
           targets: ${{ matrix.target }}
           components: rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}-${{ matrix.variant }}
+      # 发布 job 按 tag ref 运行，无法复用 dev 分支的 Actions 缓存；
+      # 每次保存只会给每个 tag 额外留下 ~2.5GB 一次性缓存，因此不在这里使用 rust-cache。
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config zip
-      # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建，
-      # 避免 debug 依赖把 release 缓存撑大、拖慢发布。
+      # 回归测试由 rust-ci.yml 在同一提交上执行；这里只做格式与构建。
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Build Ratatui release
@@ -113,6 +112,8 @@ jobs:
           path: target/package/SoarA-${{ matrix.package_platform }}-${{ matrix.variant }}-release-${{ needs.resolve-release.outputs.tag }}-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 9
+          # create-release 会立即下载合并，产物只需保留到发布完成。
+          retention-days: 1
 
 
   create-release:

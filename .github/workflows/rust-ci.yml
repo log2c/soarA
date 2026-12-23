@@ -44,7 +44,10 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}-${{ matrix.variant }}
+          # 与 release-build.yml 隔离；同一 target/variant 只保留最新一组缓存。
+          shared-key: ${{ matrix.target }}-${{ matrix.variant }}
+          # 只在主开发分支保存，PR/临时分支只读复用，避免历史 key 挤满 10GB 配额。
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
       - name: Build Ratatui application
         if: matrix.variant == 'ratatui'
         run: cargo build -p soara --locked --target ${{ matrix.target }}
@@ -58,3 +61,18 @@ jobs:
       - name: Business and GPUI Kit regression
         if: matrix.variant == 'gpui-kit'
         run: cargo test -p soara -p soara-domain -p soara-application -p soara-tdx -p soara-infrastructure -p soara-platform -p soara-ui-gpui-kit --locked --target ${{ matrix.target }} --no-default-features --features soara/ui-gpui-kit
+
+  cleanup:
+    needs: native
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && needs.native.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prune stale Actions caches and artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/cleanup-actions-storage.sh
