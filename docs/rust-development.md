@@ -138,7 +138,7 @@ bash scripts/package-linux.sh x86_64
 
 推荐流程：提升版本后先推送分支，再用开发者账号推送 annotated 标签，由标签推送触发工作流（`resolve` 会校验标签与提交一致）。`create-release` 任务里的 `GITHUB_TOKEN` 属于 GitHub App，当构建提交不是分支最新提交且其后的提交改过 `.github/workflows/` 时，App 无法创建指向该提交的标签（会报 `refusing to allow a GitHub App to create or update workflow ... without workflows permission`）；因此不要依赖手动运行来补建标签，先推标签最稳妥。
 
-`rust-ci.yml` 会在 macOS arm64 与 Windows x86_64 上分别构建 Ratatui 默认 feature 和 GPUI Kit 的 `--no-default-features --features ui-gpui-kit` 版本；Ratatui 业务与终端 UI 回归测试仍在原目标上执行。`release-build.yml` 对同一提交构建五个发布组合：Ratatui macOS arm64、Windows x86_64、Linux x86_64，以及 GPUI Kit macOS arm64、Windows x86_64。发布附件必须严格为以下五个名字（`<tag>` 例如 `v0.0.3-beta.3`）：
+`rust-ci.yml` 会在 macOS arm64 与 Windows x86_64 上分别构建 Ratatui 默认 feature 和 GPUI Kit 的 `--no-default-features --features ui-gpui-kit` 版本；Ratatui 业务与终端 UI 回归测试仍在原目标上执行。`release-build.yml` 对同一提交构建五个发布组合：Ratatui macOS arm64、Windows x86_64、Linux x86_64，以及 GPUI Kit macOS arm64、Windows x86_64。发布附件必须严格为以下五个名字（`<tag>` 例如 `v0.0.3-beta.4`）：
 
 - `SoarA-linux-ratatui-release-<tag>-x86_64.zip`
 - `SoarA-macos-ratatui-release-<tag>-arm64.zip`

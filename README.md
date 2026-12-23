@@ -107,9 +107,9 @@ Linux 自动重启需要图形会话和 `alacritty`、`kitty`、`foot`、`xterm`
 `bash scripts/install.sh --from <本地 ZIP>` 可将手动下载的 macOS 或 Linux 包安装到默认目录并创建 `soara` 命令。远程安装默认获取 Ratatui 变体；macOS arm64 也可通过 `--variant gpui-kit` 获取 GPUI Kit 包。Linux 仅支持 Ratatui；Windows 请直接运行对应 ZIP 中的可执行文件。
 
 ```sh
-bash scripts/install.sh --tag v0.0.3-beta.3 --variant ratatui
-bash scripts/install.sh --tag v0.0.3-beta.3 --variant gpui-kit
-bash scripts/install.sh --from SoarA-linux-ratatui-release-v0.0.3-beta.3-x86_64.zip
+bash scripts/install.sh --tag v0.0.3-beta.4 --variant ratatui
+bash scripts/install.sh --tag v0.0.3-beta.4 --variant gpui-kit
+bash scripts/install.sh --from SoarA-linux-ratatui-release-v0.0.3-beta.4-x86_64.zip
 ```
 
 默认路径：macOS 应用位于 `~/Applications/SoarA.app`，Linux 位于 `~/.local/share/soarA/SoarA`；命令安装到 PATH 中第一个可写目录（如 `/opt/homebrew/bin` 或 `~/.local/bin`）。安装完成后在终端直接输入 `soara` 即可运行；GPUI Kit 应用也可从 macOS 应用包 / Windows 可执行文件启动以显示原生窗口。

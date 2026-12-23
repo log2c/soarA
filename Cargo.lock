@@ -6306,7 +6306,7 @@ dependencies = [
 
 [[package]]
 name = "soara"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6328,7 +6328,7 @@ dependencies = [
 
 [[package]]
 name = "soara-application"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6343,7 +6343,7 @@ dependencies = [
 
 [[package]]
 name = "soara-domain"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "chrono",
  "serde",
@@ -6353,7 +6353,7 @@ dependencies = [
 
 [[package]]
 name = "soara-infrastructure"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "chrono",
  "futures",
@@ -6377,7 +6377,7 @@ dependencies = [
 
 [[package]]
 name = "soara-platform"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "global-hotkey",
  "if-addrs",
@@ -6399,7 +6399,7 @@ dependencies = [
 
 [[package]]
 name = "soara-tdx"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6416,7 +6416,7 @@ dependencies = [
 
 [[package]]
 name = "soara-ui-gpui-kit"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6430,7 +6430,7 @@ dependencies = [
 
 [[package]]
 name = "soara-ui-ratatui"
-version = "0.0.3-beta.3"
+version = "0.0.3-beta.4"
 dependencies = [
  "chrono",
  "crossterm",
