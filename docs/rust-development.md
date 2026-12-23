@@ -104,7 +104,9 @@ cargo test -p soara-tdx -p soara-infrastructure -p soara-platform --locked
 
 GPUI Kit 使用 myStocks 风格的独立更新窗口，显示下载 MB、百分比、速度、解压进度、取消和错误，安装后直接启动原生 UI。Ratatui 接收到更新可见状态时进入更新页，编辑未完成时延后切换且不会重复请求更新。macOS 两个变体均走包内启动器，分别选择直接执行或 Terminal.app；Windows 终端版创建新控制台并在入口重新绑定 `CONIN$`/`CONOUT$`，GPUI 保持直接启动。Linux 终端版通过已知终端模拟器传递独立 argv，由终端建立 PTY 和前台会话；缺少图形会话或支持的模拟器时，在旧进程退出前报错并保留下载包。
 
-安装和回滚重启共用同一启动路径。启动器短时间内失败会回滚；helper 失败原因写入安装目录旁的 `.soara-update-error.log`。600ms 早退检查仅用于捕获直接启动失败，不代表完整的 UI 就绪握手。Linux 更新目标须为专用 `SoarA/soara` 布局，避免替换共享 `bin` 目录。
+安装和回滚重启共用同一启动路径。启动器短时间内失败会回滚；helper 失败原因写入安装目录旁的 `.soara-update-error.log`。600ms 早退检查仅用于捕获直接启动失败，不代表完整的 UI 就绪握手。macOS 安装以整个 `.app` 目录为单位替换；Windows 与 Linux 允许程序位于任意可写目录，安装时逐个替换发布包携带的文件（先备份旧文件），不重命名、不删除目录，也不会改动目录中的其他文件，启动失败时按原样回滚并保留 staging 与下载包。下载开始前会先用同一套校验确认当前目录可安装。
+
+GPUI 运行时每 500ms 查询一次桌面会话锁屏状态（Windows `OpenInputDesktop`、macOS `CGSessionCopyCurrentDictionary`），变化时发送 `UiCommand::SetSessionLocked`。应用层在启用 `appearance.floating_window_hide_on_lock`（默认开启）时于锁屏隐藏悬浮窗；解锁后不做恢复操作，悬浮窗保持隐藏直到用户手动显示；锁屏期间托盘或快捷键的显示请求会被忽略。
 
 ## 打包
 

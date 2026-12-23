@@ -18,6 +18,7 @@ pub mod hotkey;
 pub mod instance;
 pub mod modifiers;
 pub mod network;
+pub mod session;
 pub mod system;
 pub mod threading;
 pub mod tray;

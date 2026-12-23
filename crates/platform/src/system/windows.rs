@@ -11,22 +11,17 @@ pub(crate) fn bundle_path(executable: &Path) -> Result<std::path::PathBuf> {
     if !executable_name.eq_ignore_ascii_case("SoarA.exe") {
         return Err(Error::invalid(
             "application executable",
-            "self-update requires the packaged SoarA.exe executable",
+            format!(
+                "self-update requires the packaged SoarA.exe executable, found {executable_name}"
+            ),
         ));
     }
     let parent = executable
         .parent()
         .ok_or_else(|| Error::invalid("application executable", "executable has no parent"))?;
-    let bundle_name = parent
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::invalid("application bundle", "bundle directory has no name"))?;
-    if !bundle_name.to_ascii_lowercase().starts_with("soara") {
-        return Err(Error::invalid(
-            "application bundle",
-            "self-update requires a dedicated SoarA directory",
-        ));
-    }
+    // The install step replaces individual package files and never renames or
+    // removes the directory itself, so the executable may live in any directory
+    // (for example a folder shared with other downloads).
     Ok(parent.to_path_buf())
 }
 
@@ -264,13 +259,19 @@ mod tests {
     }
 
     #[test]
-    fn self_update_bundle_requires_dedicated_application_directory() {
+    fn self_update_accepts_the_executable_directory_without_a_dedicated_name() {
         let root = tempfile::tempdir().unwrap();
         let bundle = root.path().join("SoarA");
         std::fs::create_dir(&bundle).unwrap();
         let executable = bundle.join("SoarA.exe");
         std::fs::write(&executable, b"binary").unwrap();
         assert_eq!(bundle_path(&executable).unwrap(), bundle);
-        assert!(bundle_path(&root.path().join("ordinary/SoarA.exe")).is_err());
+
+        // Extracting the ZIP into a shared folder must not block self-update.
+        let shared = root.path().join("Downloads");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join("SoarA.exe"), b"binary").unwrap();
+        assert_eq!(bundle_path(&shared.join("SoarA.exe")).unwrap(), shared);
+        assert!(bundle_path(&shared.join("other.exe")).is_err());
     }
 }

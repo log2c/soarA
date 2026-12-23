@@ -381,6 +381,7 @@ struct Runtime {
     notice_sequence: u64,
     diagnostics_export_pending: bool,
     legacy_import_pending: bool,
+    session_locked: bool,
     geometry_revision: u64,
     update_release: Option<UpdateRelease>,
     dirty: bool,
@@ -490,6 +491,7 @@ impl Runtime {
             notice_sequence: 0,
             diagnostics_export_pending: false,
             legacy_import_pending: false,
+            session_locked: false,
             geometry_revision: 0,
             update_release: None,
             dirty: true,
@@ -894,7 +896,10 @@ impl Runtime {
     async fn command(&mut self, command: UiCommand) {
         // Keep writes from using the pre-import snapshot until the reload completes.
         if self.legacy_import_pending
-            && !matches!(&command, UiCommand::Quit | UiCommand::DismissError)
+            && !matches!(
+                &command,
+                UiCommand::Quit | UiCommand::DismissError | UiCommand::SetSessionLocked { .. }
+            )
         {
             self.settings_notice("正在导入旧自选，请稍后重试操作".into(), true);
             return;
@@ -927,6 +932,7 @@ impl Runtime {
                 self.set_visibility(window, !self.visibility(window))
             }
             UiCommand::SetWindowVisible { window, visible } => self.set_visibility(window, visible),
+            UiCommand::SetSessionLocked { locked } => self.set_session_locked(locked),
             UiCommand::SaveWindowRect {
                 window,
                 rect,
@@ -1413,9 +1419,29 @@ impl Runtime {
             WindowKind::Update => v.update,
         }
     }
+    fn set_session_locked(&mut self, locked: bool) {
+        if self.session_locked == locked {
+            return;
+        }
+        self.session_locked = locked;
+        if locked
+            && self.config.appearance.floating_window_hide_on_lock
+            && self.state.visibility.floating
+        {
+            // 锁屏只负责隐藏；解锁后保持隐藏，由用户通过托盘或快捷键重新显示。
+            self.set_visibility(WindowKind::Floating, false);
+        }
+    }
     fn set_visibility(&mut self, kind: WindowKind, visible: bool) {
         match kind {
             WindowKind::Floating => {
+                // 锁屏期间保持隐藏，避免托盘或快捷键在锁屏时重新显示悬浮窗。
+                if visible
+                    && self.session_locked
+                    && self.config.appearance.floating_window_hide_on_lock
+                {
+                    return;
+                }
                 self.state.visibility.floating = visible;
                 if !visible
                     && self

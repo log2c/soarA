@@ -5747,3 +5747,97 @@ async fn window_display_uuid_persists_with_relative_geometry() {
     );
     stop(bridge, task).await;
 }
+
+#[tokio::test]
+async fn lock_screen_hides_floating_window_and_unlock_keeps_it_hidden() {
+    let mock = Mock::new();
+    let (bridge, task) = ready(&mock, false).await;
+    wait_for(&bridge, |snapshot| snapshot.visibility.floating).await;
+
+    bridge
+        .send_async(UiCommand::SetSessionLocked { locked: true })
+        .await
+        .unwrap();
+    wait_for(&bridge, |snapshot| !snapshot.visibility.floating).await;
+
+    // A manual show request while locked must not reveal the floating window.
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Floating,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    // Commands are ordered; the market window becoming visible proves the
+    // ignored floating request was already processed.
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.visibility.market).await;
+    assert!(!snapshot.visibility.floating);
+
+    // Unlocking does nothing by itself; the floating window stays hidden.
+    bridge
+        .send_async(UiCommand::SetSessionLocked { locked: false })
+        .await
+        .unwrap();
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: false,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| !snapshot.visibility.market).await;
+    assert!(!snapshot.visibility.floating);
+
+    // After unlocking the user can show it again manually.
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Floating,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    let shown = wait_for(&bridge, |snapshot| snapshot.visibility.floating).await;
+    assert!(shown.visibility.floating);
+    stop(bridge, task).await;
+}
+
+#[tokio::test]
+async fn lock_screen_keeps_floating_window_when_setting_is_disabled() {
+    let mock = Mock::new();
+    mock.0
+        .disk
+        .lock()
+        .unwrap()
+        .config
+        .appearance
+        .floating_window_hide_on_lock = false;
+    let (bridge, task) = ready(&mock, false).await;
+    wait_for(&bridge, |snapshot| snapshot.visibility.floating).await;
+
+    bridge
+        .send_async(UiCommand::SetSessionLocked { locked: true })
+        .await
+        .unwrap();
+    bridge
+        .send_async(UiCommand::SetWindowVisible {
+            window: WindowKind::Market,
+            visible: true,
+        })
+        .await
+        .unwrap();
+    let snapshot = wait_for(&bridge, |snapshot| snapshot.visibility.market).await;
+    assert!(snapshot.visibility.floating);
+
+    bridge
+        .send_async(UiCommand::SetSessionLocked { locked: false })
+        .await
+        .unwrap();
+    stop(bridge, task).await;
+}

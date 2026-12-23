@@ -147,6 +147,8 @@ impl Services {
         if cancel.is_cancelled() {
             return Err(ServiceError::new("更新下载已取消"));
         }
+        // Refuse an unsupported installation layout before spending bandwidth.
+        update_install_target()?;
         let generation = self.generation();
         let asset = lock(&self.inner.releases)
             .get(&release.version)
@@ -204,10 +206,7 @@ impl Services {
             stage: UpdateInstallStage::Preparing,
             ..Default::default()
         });
-        let executable = soara_platform::system::current_executable()
-            .map_err(|error| ServiceError::new(format!("无法定位当前应用：{error}")))?;
-        let target = soara_platform::system::current_application_bundle(&executable)
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let (executable, target) = update_install_target()?;
         let parent = target
             .parent()
             .ok_or_else(|| ServiceError::new("当前应用目录无效"))?
@@ -248,7 +247,9 @@ impl Services {
             Ok(request) => request,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&staging_dir);
-                return Err(ServiceError::new(error.to_string()));
+                return Err(ServiceError::new(format!(
+                    "无法准备安装更新：{error}。下载包已保留，可打开下载包（终端版：更新页按 o）手动替换当前程序。"
+                )));
             }
         };
         let _ = progress.send(UpdateInstallProgress {
@@ -342,4 +343,20 @@ impl Services {
         })
         .await
     }
+}
+
+/// Resolve the running executable and the directory an update would install
+/// into, with the same validation the install step uses. Called before a
+/// download as well, so an unsupported layout is reported while the update view
+/// can still show the recovery instructions.
+fn update_install_target() -> ServiceResult<(PathBuf, PathBuf)> {
+    let executable = soara_platform::system::current_executable()
+        .map_err(|error| ServiceError::new(format!("无法定位当前应用：{error}")))?;
+    let target = soara_platform::system::current_application_bundle(&executable).map_err(|error| {
+        ServiceError::new(format!(
+            "无法在当前目录安装更新（{}）：{error}。请把程序移动到单独的可写文件夹后重新启动再更新，或手动下载发布包解压替换。",
+            executable.display()
+        ))
+    })?;
+    Ok((executable, target))
 }

@@ -103,7 +103,7 @@ pub(crate) fn bundle_path(executable: &Path) -> Result<PathBuf> {
     if executable_name != "soara" {
         return Err(Error::invalid(
             "application executable",
-            "self-update requires the packaged soara executable",
+            format!("self-update requires the packaged soara executable, found {executable_name}"),
         ));
     }
     let parent = executable.parent().ok_or_else(|| {
@@ -112,16 +112,8 @@ pub(crate) fn bundle_path(executable: &Path) -> Result<PathBuf> {
             "executable has no parent directory",
         )
     })?;
-    let bundle_name = parent
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::invalid("application bundle", "bundle directory has no name"))?;
-    if !bundle_name.eq_ignore_ascii_case("SoarA") {
-        return Err(Error::invalid(
-            "application bundle",
-            "self-update requires a dedicated SoarA directory",
-        ));
-    }
+    // The install step replaces individual package files and never renames or
+    // removes the directory itself, so the executable may live in any directory.
     Ok(parent.to_path_buf())
 }
 
@@ -216,7 +208,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn bundle_path_accepts_only_packaged_dedicated_directory() {
+    fn bundle_path_accepts_the_executable_directory_without_a_dedicated_name() {
         let root = tempfile::tempdir().unwrap();
         let bundle = root.path().join("SoarA");
         std::fs::create_dir(&bundle).unwrap();
@@ -228,7 +220,7 @@ mod tests {
         std::fs::create_dir(&shared_bin).unwrap();
         let direct_executable = shared_bin.join("soara");
         std::fs::write(&direct_executable, b"binary").unwrap();
-        assert!(bundle_path(&direct_executable).is_err());
+        assert_eq!(bundle_path(&direct_executable).unwrap(), shared_bin);
         assert!(bundle_path(&bundle.join("other")).is_err());
     }
 }

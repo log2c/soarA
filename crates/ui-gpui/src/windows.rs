@@ -104,6 +104,8 @@ pub(crate) struct UiRuntime {
     privacy: PrivacyState,
     hotkey_capture: Rc<Cell<bool>>,
     hotkeys_suspended: bool,
+    session_locked: bool,
+    last_lock_check: Option<Instant>,
 }
 
 pub(crate) fn launch(bridge: UiBridge, cx: &mut App) {
@@ -153,6 +155,8 @@ impl UiRuntime {
             privacy: PrivacyState::default(),
             hotkey_capture,
             hotkeys_suspended: false,
+            session_locked: false,
+            last_lock_check: None,
             slots: KINDS
                 .into_iter()
                 .map(|kind| Slot {
@@ -308,6 +312,7 @@ impl UiRuntime {
         }
         self.sync_hotkey_capture();
         self.poll_native(cx);
+        self.poll_session_lock();
         if self.privacy.peek_held()
             && matches!(
                 modifiers::shortcut_modifiers_pressed(peek_shortcut(&self.snapshot)),
@@ -330,6 +335,24 @@ impl UiRuntime {
             self.reconcile(cx);
         }
         true
+    }
+
+    /// 低频查询桌面会话锁屏状态；变化时交给应用层决定是否隐藏/恢复悬浮窗。
+    fn poll_session_lock(&mut self) {
+        const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(500);
+        let now = Instant::now();
+        if self
+            .last_lock_check
+            .is_some_and(|last| now.duration_since(last) < LOCK_POLL_INTERVAL)
+        {
+            return;
+        }
+        self.last_lock_check = Some(now);
+        let locked = soara_platform::session::session_locked();
+        if locked != self.session_locked {
+            self.session_locked = locked;
+            send(&self.bridge, UiCommand::SetSessionLocked { locked });
+        }
     }
 
     fn poll_native(&mut self, cx: &mut Context<Self>) {

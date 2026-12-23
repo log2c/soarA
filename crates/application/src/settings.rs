@@ -49,6 +49,7 @@ const GPUI_UI_GROUPS: &[(&str, &[&str])] = &[
             "appearance.blink_reminder_enabled",
             "appearance.tray_tooltip_enabled",
             "appearance.floating_window_always_on_top",
+            "appearance.floating_window_hide_on_lock",
             "appearance.transparent_background_enabled",
             "appearance.transparent_background_opacity",
             "appearance.floating_window_font_family",
@@ -672,6 +673,7 @@ fn is_hidden_field(field: &str) -> bool {
             | "blink_reminder_enabled"
             | "tray_tooltip_enabled"
             | "floating_window_always_on_top"
+            | "floating_window_hide_on_lock"
             | "transparent_background_enabled"
             | "transparent_background_opacity"
             | "floating_window_font_family"
@@ -941,6 +943,7 @@ fn help(field: &str) -> &'static str {
         "blink_reminder_enabled" => "指标列变化时短暂闪烁提醒。",
         "tray_tooltip_enabled" => "在系统托盘提示中显示行情；隐私遮挡时始终只显示应用名。",
         "floating_window_always_on_top" => "悬浮窗保持在其他窗口上方。",
+        "floating_window_hide_on_lock" => "锁屏时自动隐藏悬浮窗；解锁后不自动恢复显示。",
         "transparent_background_enabled" => "启用悬浮窗透明背景。",
         "transparent_background_opacity" => "透明背景的透明度百分比。",
         "floating_window_font_family" => "悬浮窗字体名称；留空使用系统默认字体。",
@@ -1008,6 +1011,7 @@ fn label(field: &str) -> &str {
         "blink_reminder_enabled" => "价格变动闪烁",
         "tray_tooltip_enabled" => "托盘行情提示",
         "floating_window_always_on_top" => "悬浮窗置顶",
+        "floating_window_hide_on_lock" => "锁屏时隐藏悬浮窗",
         "transparent_background_enabled" => "透明背景",
         "transparent_background_opacity" => "背景透明度",
         "floating_window_font_family" => "悬浮窗字体",
@@ -1135,6 +1139,7 @@ fn english_label(field: &str) -> String {
         "timeline_chart_price_line_width" => "Timeline price line width (px)".into(),
         "timeline_chart_avg_line_width" => "Average line width (px)".into(),
         "global_right_click_close" => "Close windows with right click".into(),
+        "floating_window_hide_on_lock" => "Hide floating window on lock screen".into(),
         "all_group_show_ungrouped_only" => "All group shows ungrouped stocks only".into(),
         "gist_token" => "GitHub token".into(),
         "gist_id" => "Gist ID".into(),
@@ -1192,6 +1197,9 @@ fn english_help(field: &str) -> &'static str {
         }
         "opacity" => {
             "Overall floating window opacity (default 50%); hover reading temporarily makes it opaque."
+        }
+        "floating_window_hide_on_lock" => {
+            "Hide the floating window while the screen is locked; it stays hidden after unlocking until shown again."
         }
         "hotkey" => "Global shortcut to show or hide the floating window; leave empty to disable.",
         "market_breadth_hotkey" => {
@@ -1565,6 +1573,7 @@ mod tests {
         for key in [
             "appearance.opacity",
             "appearance.floating_window_always_on_top",
+            "appearance.floating_window_hide_on_lock",
             "appearance.visible_columns",
             "appearance.column_order",
             "interaction.hotkey",

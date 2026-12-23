@@ -87,12 +87,13 @@ fn resolve_executable_path(executable: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// Return the installed application bundle containing an executable.
+/// Return the installed application directory containing an executable.
 ///
-/// On Windows this is the executable's parent directory (`SoarA/`); on
-/// Linux it is the dedicated packaged `SoarA/` directory; on macOS it is the
-/// enclosing `.app` directory. The executable must already exist and may not
-/// be a symlink.
+/// On macOS this is the enclosing `.app` directory, which is replaced as a unit
+/// during an update. On Windows and Linux it is the executable's parent
+/// directory: the update replaces the package files inside it, so the directory
+/// may also contain unrelated files. The executable must already exist and may
+/// not be a symlink.
 pub fn current_application_bundle(executable: impl AsRef<Path>) -> Result<PathBuf> {
     let executable = executable.as_ref();
     let metadata = std::fs::symlink_metadata(executable)
@@ -500,16 +501,35 @@ fn apply_update_with_launcher(
             "update helper cannot wait for itself",
         ));
     }
-    // A Windows process with its current directory inside the target bundle
-    // prevents that directory from being renamed. Leave the target before
-    // waiting for the old application to exit and replacing it.
+    // The helper must not keep the target directory as its working directory:
+    // Windows cannot rename a directory that is in use, which would also break
+    // the rollback of a macOS bundle swap. Leave it before waiting for the old
+    // application to exit and replacing it.
     std::env::set_current_dir(&target_parent)
         .map_err(|error| Error::io("leave target bundle working directory", error))?;
     wait_for_parent(request.parent_pid)?;
-    let backup = unique_sibling(&target, "backup")?;
-    let had_target = std::fs::symlink_metadata(&target).is_ok();
+    // A macOS install is an `.app` bundle that must move as a unit. Windows and
+    // Linux packages are plain files, so they are replaced individually; that
+    // also supports an executable extracted into a directory shared with other
+    // files, without renaming or removing the directory itself.
+    #[cfg(target_os = "macos")]
+    let child = install_bundle(&staged, &target, launch)?;
+    #[cfg(not(target_os = "macos"))]
+    let child = install_files(&staged, &target, launch)?;
+    remove_staging_directory(&staged);
+    Ok(child)
+}
+
+#[cfg(target_os = "macos")]
+fn install_bundle(
+    staged: &Path,
+    target: &Path,
+    launch: impl FnOnce(&Path) -> Result<Child>,
+) -> Result<Child> {
+    let backup = unique_sibling(target, "backup")?;
+    let had_target = std::fs::symlink_metadata(target).is_ok();
     if had_target {
-        let metadata = std::fs::symlink_metadata(&target)
+        let metadata = std::fs::symlink_metadata(target)
             .map_err(|error| Error::io("read current application bundle", error))?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(Error::invalid(
@@ -517,25 +537,29 @@ fn apply_update_with_launcher(
                 "target must be a regular directory",
             ));
         }
-        std::fs::rename(&target, &backup)
+        std::fs::rename(target, &backup)
             .map_err(|error| Error::io("backup current application bundle", error))?;
     }
-    if let Err(error) = std::fs::rename(&staged, &target) {
+    if let Err(error) = std::fs::rename(staged, target) {
         if had_target {
-            let _ = std::fs::rename(&backup, &target);
+            let _ = std::fs::rename(&backup, target);
         }
         return Err(Error::io("install staged application bundle", error));
     }
-
-    let child = match launch(&target) {
-        Ok(child) => child,
+    match launch(target) {
+        Ok(child) => {
+            if had_target {
+                let _ = std::fs::remove_dir_all(&backup);
+            }
+            Ok(child)
+        }
         Err(error) => {
             // Keep the staged installation for diagnosis/manual retry, and put
             // the old installation back before the helper tries to reopen it.
             let restore = (|| {
-                std::fs::rename(&target, &staged)?;
+                std::fs::rename(target, staged)?;
                 if had_target {
-                    std::fs::rename(&backup, &target)?;
+                    std::fs::rename(&backup, target)?;
                 }
                 std::io::Result::Ok(())
             })();
@@ -548,21 +572,179 @@ fn apply_update_with_launcher(
                     ),
                 ));
             }
-            return Err(error);
+            Err(error)
         }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_files(
+    staged: &Path,
+    target: &Path,
+    launch: impl FnOnce(&Path) -> Result<Child>,
+) -> Result<Child> {
+    let metadata = std::fs::symlink_metadata(target)
+        .map_err(|error| Error::io("read current application directory", error))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(Error::invalid(
+            "target bundle",
+            "target must be a regular directory",
+        ));
+    }
+    // Fail before touching the installation when the package cannot be started.
+    application_bundle_executable(staged)?;
+    let files = staged_files(staged)?;
+    let backup = staged
+        .parent()
+        .ok_or_else(|| Error::invalid("staged bundle", "bundle has no parent"))?
+        .join(format!(".soara-update-backup-{}", std::process::id()));
+    std::fs::create_dir_all(&backup)
+        .map_err(|error| Error::io("create update backup directory", error))?;
+    let mut installed = Vec::new();
+    let mut saved = Vec::new();
+    for relative in &files {
+        let source = staged.join(relative);
+        let destination = target.join(relative);
+        if let Some(parent) = destination.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            let _ = rollback_files(&backup, staged, target, &installed, &saved);
+            return Err(Error::io("create application directory", error));
+        }
+        match std::fs::symlink_metadata(&destination) {
+            Ok(existing) => {
+                if !existing.is_file() || existing.file_type().is_symlink() {
+                    let error = Error::invalid(
+                        "target bundle",
+                        format!("{} is not a regular file", destination.display()),
+                    );
+                    let _ = rollback_files(&backup, staged, target, &installed, &saved);
+                    return Err(error);
+                }
+                let previous = backup.join(relative);
+                if let Some(parent) = previous.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    let _ = rollback_files(&backup, staged, target, &installed, &saved);
+                    return Err(Error::io("create update backup directory", error));
+                }
+                if let Err(error) = std::fs::rename(&destination, &previous) {
+                    let _ = rollback_files(&backup, staged, target, &installed, &saved);
+                    return Err(Error::io("back up current application file", error));
+                }
+                saved.push(relative.clone());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let _ = rollback_files(&backup, staged, target, &installed, &saved);
+                return Err(Error::io("read current application file", error));
+            }
+        }
+        if let Err(error) = std::fs::rename(&source, &destination) {
+            let _ = rollback_files(&backup, staged, target, &installed, &saved);
+            return Err(Error::io("install staged application file", error));
+        }
+        installed.push(relative.clone());
+    }
+    match launch(target) {
+        Ok(child) => {
+            let _ = std::fs::remove_dir_all(&backup);
+            Ok(child)
+        }
+        Err(error) => {
+            // Files already replaced are moved back into the staging directory so
+            // the downloaded package stays available for a manual retry.
+            if let Err(rollback_error) = rollback_files(&backup, staged, target, &installed, &saved)
+            {
+                return Err(Error::native(
+                    "restore application after failed launch",
+                    format!(
+                        "{error}; rollback failed: {rollback_error}; backup: {}",
+                        backup.display()
+                    ),
+                ));
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Restore installed files from the staging directory and move the previous
+/// versions back out of the backup directory. Every step is best effort so one
+/// failed rename does not strand the remaining files.
+#[cfg(not(target_os = "macos"))]
+fn rollback_files(
+    backup: &Path,
+    staged: &Path,
+    target: &Path,
+    installed: &[PathBuf],
+    saved: &[PathBuf],
+) -> std::io::Result<()> {
+    for relative in installed.iter().rev() {
+        let destination = staged.join(relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(target.join(relative), &destination)?;
+    }
+    for relative in saved.iter().rev() {
+        let destination = target.join(relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(backup.join(relative), &destination)?;
+    }
+    Ok(())
+}
+
+/// List every regular file in a staged bundle as a path relative to its root.
+#[cfg(not(target_os = "macos"))]
+fn staged_files(staged: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        let entries = std::fs::read_dir(staged.join(&relative))
+            .map_err(|error| Error::io("scan staged application bundle", error))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| Error::io("scan staged application bundle", error))?;
+            let path = relative.join(entry.file_name());
+            let metadata = std::fs::symlink_metadata(entry.path())
+                .map_err(|error| Error::io("read staged application file", error))?;
+            if metadata.file_type().is_symlink() {
+                return Err(Error::invalid(
+                    "staged bundle",
+                    "symbolic links are not supported",
+                ));
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                files.push(path);
+            } else {
+                return Err(Error::invalid(
+                    "staged bundle",
+                    "only regular files and directories are supported",
+                ));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Remove the private staging directory an update was extracted into, leaving
+/// caller-provided directories untouched.
+fn remove_staging_directory(staged: &Path) {
+    let Some(parent) = staged.parent() else {
+        return;
     };
-    if had_target {
-        let _ = std::fs::remove_dir_all(&backup);
-    }
-    if let Some(parent) = staged.parent()
-        && parent != target_parent
-        && parent
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with(".soara-update-"))
+    if parent
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".soara-update-"))
     {
-        let _ = std::fs::remove_dir(parent);
+        let _ = std::fs::remove_dir_all(parent);
     }
-    Ok(child)
 }
 
 #[cfg(target_os = "macos")]
@@ -599,6 +781,7 @@ fn confirm_launcher_started(child: &mut Child, description: &str) -> Result<()> 
     }
 }
 
+#[cfg(target_os = "macos")]
 fn unique_sibling(path: &Path, suffix: &str) -> Result<PathBuf> {
     let parent = path
         .parent()
@@ -1054,7 +1237,12 @@ mod tests {
             "updated executable exited with {status:?}"
         );
         assert_eq!(std::fs::read(target.join("new.txt")).unwrap(), b"new");
+        #[cfg(target_os = "macos")]
         assert!(!target.join("old.txt").exists());
+        // Windows and Linux only replace files carried by the package; files the
+        // directory already contained are left alone.
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(std::fs::read(target.join("old.txt")).unwrap(), b"old");
         assert!(target.join(executable_rel).is_file());
         assert!(!staged_parent.exists());
         assert!(
@@ -1148,7 +1336,7 @@ mod tests {
             b"console input and output verified"
         );
         assert!(target.join("new.txt").is_file());
-        assert!(!target.join("old.txt").exists());
+        assert!(target.join("old.txt").is_file());
         assert!(!staged.exists());
     }
 
@@ -1178,7 +1366,8 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         let result = apply_update_with_launcher(&request, |installed| {
             assert!(installed.join("new.txt").exists());
-            assert!(!installed.join("old.txt").exists());
+            // A shared directory keeps files the package does not carry.
+            assert!(installed.join("old.txt").exists());
             #[cfg(windows)]
             let mut child = Command::new("cmd")
                 .args(["/C", "exit", "23"])
@@ -1219,6 +1408,10 @@ mod tests {
         std::fs::create_dir_all(&staged).unwrap();
         std::fs::write(staged.join("new.txt"), b"new").unwrap();
         std::fs::write(root.path().join("download.zip"), b"archive retained").unwrap();
+        #[cfg(windows)]
+        std::fs::write(staged.join("SoarA.exe"), b"new executable").unwrap();
+        #[cfg(target_os = "linux")]
+        std::fs::write(staged.join("soara"), b"new executable").unwrap();
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1245,7 +1438,7 @@ mod tests {
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     #[test]
-    fn update_apply_releases_target_working_directory_before_rename() {
+    fn update_apply_releases_target_working_directory_before_installing() {
         let root = tempfile::tempdir().unwrap();
         #[cfg(windows)]
         let (target_name, executable_rel, source_executable) = (
@@ -1291,8 +1484,138 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert_eq!(std::fs::read(target.join("new.txt")).unwrap(), b"new");
+        #[cfg(target_os = "macos")]
         assert!(!target.join("old.txt").exists());
+        // Windows and Linux only replace files carried by the package; files the
+        // directory already contained are left alone.
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(std::fs::read(target.join("old.txt")).unwrap(), b"old");
         assert!(target.join(executable_rel).is_file());
         assert!(!staged_parent.exists());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn spawn_exiting_process(status: i32) -> Child {
+        #[cfg(windows)]
+        {
+            Command::new("cmd")
+                .args(["/C", &format!("exit {status}")])
+                .spawn()
+                .unwrap()
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("/bin/sh")
+                .args(["-c", &format!("exit {status}")])
+                .spawn()
+                .unwrap()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn platform_executable_name() -> &'static str {
+        #[cfg(windows)]
+        {
+            "SoarA.exe"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "soara"
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn shared_directory_request(
+        root: &Path,
+    ) -> (std::path::PathBuf, std::path::PathBuf, UpdateApplyRequest) {
+        let target = root.join("bin");
+        std::fs::create_dir(&target).unwrap();
+        let executable = platform_executable_name();
+        std::fs::write(target.join(executable), b"old executable").unwrap();
+        std::fs::write(target.join("notes.txt"), b"keep").unwrap();
+        let staged = root.join(".soara-update-test").join("SoarA");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join(executable), b"new executable").unwrap();
+        std::fs::write(staged.join("LICENSE"), b"license").unwrap();
+        let request = UpdateApplyRequest {
+            staged_bundle: staged,
+            target_bundle: target.clone(),
+            parent_pid: 0,
+            launch_args: vec![],
+            launch_mode: UpdateLaunchMode::GpuiKit,
+            working_dir: None,
+        };
+        (target, root.join(".soara-update-test"), request)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shared_directory_update_replaces_packaged_files_and_keeps_unrelated_files() {
+        let root = tempfile::tempdir().unwrap();
+        let previous_dir = std::env::current_dir().unwrap();
+        let (target, staged_parent, request) = shared_directory_request(root.path());
+        let executable = platform_executable_name();
+
+        let mut child = apply_update_with_launcher(&request, |installed| {
+            assert_eq!(
+                std::fs::read(installed.join(executable)).unwrap(),
+                b"new executable"
+            );
+            assert_eq!(
+                std::fs::read(installed.join("LICENSE")).unwrap(),
+                b"license"
+            );
+            assert_eq!(std::fs::read(installed.join("notes.txt")).unwrap(), b"keep");
+            Ok(spawn_exiting_process(0))
+        })
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            std::fs::read(target.join(executable)).unwrap(),
+            b"new executable"
+        );
+        assert_eq!(std::fs::read(target.join("LICENSE")).unwrap(), b"license");
+        assert_eq!(std::fs::read(target.join("notes.txt")).unwrap(), b"keep");
+        assert!(!staged_parent.exists());
+        // Another test may already have removed the directory this process was
+        // in when it started, so restoring the working directory is best effort.
+        let _ = std::env::set_current_dir(previous_dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shared_directory_update_restores_previous_files_when_launch_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let previous_dir = std::env::current_dir().unwrap();
+        let (target, staged_parent, request) = shared_directory_request(root.path());
+        let executable = platform_executable_name();
+        let staged = request.staged_bundle.clone();
+
+        let result = apply_update_with_launcher(&request, |installed| {
+            assert_eq!(
+                std::fs::read(installed.join(executable)).unwrap(),
+                b"new executable"
+            );
+            let mut child = spawn_exiting_process(23);
+            confirm_launcher_started(&mut child, "mock launcher")?;
+            Ok(child)
+        });
+        assert!(result.unwrap_err().to_string().contains("exited early"));
+        assert_eq!(
+            std::fs::read(target.join(executable)).unwrap(),
+            b"old executable"
+        );
+        assert!(!target.join("LICENSE").exists());
+        assert_eq!(std::fs::read(target.join("notes.txt")).unwrap(), b"keep");
+        // The staged package survives a failed launch for a manual retry.
+        assert!(staged_parent.exists());
+        assert_eq!(
+            std::fs::read(staged.join(executable)).unwrap(),
+            b"new executable"
+        );
+        assert_eq!(std::fs::read(staged.join("LICENSE")).unwrap(), b"license");
+        // Another test may already have removed the directory this process was
+        // in when it started, so restoring the working directory is best effort.
+        let _ = std::env::set_current_dir(previous_dir);
     }
 }

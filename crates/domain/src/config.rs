@@ -340,6 +340,8 @@ pub struct AppearanceConfig {
     pub blink_reminder_enabled: bool,
     pub tray_tooltip_enabled: bool,
     pub floating_window_always_on_top: bool,
+    /// 锁屏时自动隐藏悬浮窗；解锁后不自动恢复，由用户手动重新显示。
+    pub floating_window_hide_on_lock: bool,
     pub transparent_background_enabled: bool,
     pub transparent_background_opacity: i32,
     pub floating_window_font_family: String,
@@ -402,6 +404,7 @@ impl Default for AppearanceConfig {
             blink_reminder_enabled: false,
             tray_tooltip_enabled: false,
             floating_window_always_on_top: true,
+            floating_window_hide_on_lock: true,
             transparent_background_enabled: true,
             transparent_background_opacity: 60,
             floating_window_font_family: default_floating_window_font_family().into(),

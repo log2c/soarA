@@ -740,6 +740,10 @@ pub enum UiCommand {
         window: WindowKind,
         visible: bool,
     },
+    /// 桌面会话锁屏状态变化；启用“锁屏时隐藏悬浮窗”时用于自动隐藏。
+    SetSessionLocked {
+        locked: bool,
+    },
     SaveWindowRect {
         window: WindowKind,
         rect: WindowRect,
