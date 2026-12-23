@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 与发布工作流共用同一提交的并发组：Rust checks 与 Build Release 串行执行，
+  # 避免同时申请 macOS arm64 runner 导致发布任务排队失败。
+  group: soara-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   native:
