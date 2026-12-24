@@ -6,10 +6,7 @@ use crate::{
     storage::DataStore,
 };
 use chrono::{DateTime, FixedOffset};
-use reqwest::{
-    Method, Url,
-    header::{ETAG, HeaderValue, IF_MATCH},
-};
+use reqwest::{Method, Url, header::HeaderValue};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -53,7 +50,6 @@ pub struct GistSnapshot {
     pub content: String,
     /// GitHub 的原始 RFC3339 字符串必须原样返回，供配置保存与精确比较。
     pub updated_at: String,
-    pub etag: Option<String>,
     pub html_url: Option<String>,
     /// 远端实际使用的文件名（保留大小写）；更新时必须按原名提交。
     pub file_name: String,
@@ -61,7 +57,6 @@ pub struct GistSnapshot {
 #[derive(Clone, Debug)]
 pub struct GistUpload {
     pub updated_at: String,
-    pub etag: Option<String>,
     pub html_url: Option<String>,
     /// 本次更新使用的远端文件名（保留大小写）。
     pub file_name: String,
@@ -103,6 +98,8 @@ pub struct GistClient {
     http: HttpClient,
     api_base: Url,
 }
+const WATCHLIST_FILE: &str = "watchlist.yaml";
+
 impl GistClient {
     pub fn new(http: HttpClient) -> Self {
         Self {
@@ -122,36 +119,10 @@ impl GistClient {
         credentials: &GistCredentials,
         cancel: &CancellationToken,
     ) -> Result<GistSnapshot> {
-        let url = self.url(credentials)?;
-        let response = self
-            .http
-            .send(
-                self.authorized(Method::GET, url, credentials),
-                "Gist 获取",
-                cancel,
-            )
-            .await?;
-        let etag = response
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let bytes = read_body(response, "Gist 获取", JSON_BODY_LIMIT, cancel).await?;
-        let root: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::payload("Gist 获取", "响应不是有效 JSON"))?;
+        let root = self.fetch_document(credentials, cancel).await?;
         let (updated_at, html_url) = metadata(&root, "Gist 获取")?;
-        let files = root
-            .get("files")
-            .and_then(Value::as_object)
-            .ok_or_else(|| Error::payload("Gist 获取", "缺少文件列表"))?;
-        let matches: Vec<(&String, &Value)> = files
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("watchlist.yaml"))
-            .collect();
-        if matches.len() != 1 {
-            return Err(Error::payload("Gist 获取", "未找到唯一的 watchlist.yaml"));
-        }
-        let (file_name, file) = matches[0];
+        let (file_name, file) = watchlist_file(&root)?
+            .ok_or_else(|| Error::payload("Gist 获取", "未找到 watchlist.yaml"))?;
         let truncated = file
             .get("truncated")
             .and_then(Value::as_bool)
@@ -188,10 +159,23 @@ impl GistClient {
         Ok(GistSnapshot {
             content,
             updated_at,
-            etag,
             html_url,
-            file_name: file_name.clone(),
+            file_name: file_name.to_owned(),
         })
+    }
+
+    async fn fetch_document(
+        &self,
+        credentials: &GistCredentials,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
+        self.http
+            .json(
+                self.authorized(Method::GET, self.url(credentials)?, credentials),
+                "Gist 获取",
+                cancel,
+            )
+            .await
     }
 
     pub async fn upload(
@@ -200,44 +184,34 @@ impl GistClient {
         yaml_text: &str,
         cancel: &CancellationToken,
     ) -> Result<GistUpload> {
-        self.upload_if_unchanged(credentials, yaml_text, None, None, cancel)
+        self.upload_if_unchanged(credentials, yaml_text, None, cancel)
             .await
     }
-    /// 手动选择本地或定时自动上传均可用相同入口；有基线时先检查远端，仅在拿到强 ETag 时携带 If-Match。
+    /// 更新前确定远端文件原名；有同步基线时，还要检查远端时间是否变化。
     pub async fn upload_if_unchanged(
         &self,
         credentials: &GistCredentials,
         yaml_text: &str,
         expected_updated_at: Option<&str>,
-        expected_etag: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<GistUpload> {
         let content = DataStore::canonicalize_text(yaml_text)?;
-        let mut etag = expected_etag.map(str::to_owned);
-        let mut file_name = "watchlist.yaml".to_owned();
-        if let Some(expected) = expected_updated_at.filter(|s| !s.is_empty()) {
-            let remote = self.fetch(credentials, cancel).await?;
-            if compare_remote_timestamp(expected, &remote.updated_at) != RemoteRevision::Unchanged {
-                return Err(Error::SyncConflict);
-            }
-            if etag.is_none() {
-                etag = remote.etag;
-            }
-            // GitHub 更新 Gist 时要求文件键与远端现有文件名完全一致（区分大小写），
-            // 否则返回 400 Validation Failed；这里沿用远端原名而不是固定小写名。
-            file_name = remote.file_name;
+        let remote = self.fetch_document(credentials, cancel).await?;
+        let (updated_at, _) = metadata(&remote, "Gist 获取")?;
+        let file = watchlist_file(&remote)?;
+        if let Some(expected) = expected_updated_at.filter(|s| !s.is_empty())
+            && (compare_remote_timestamp(expected, &updated_at) != RemoteRevision::Unchanged
+                || file.is_none())
+        {
+            return Err(Error::SyncConflict);
         }
+        let file_name = file.map_or(WATCHLIST_FILE, |(name, _)| name).to_owned();
         let mut files = serde_json::Map::new();
         files.insert(file_name.clone(), json!({"content": content}));
-        let mut request = self
+        // GitHub does not document conditional PATCH support for Gists.
+        let request = self
             .authorized(Method::PATCH, self.url(credentials)?, credentials)
             .json(&json!({"files": Value::Object(files)}));
-        if let Some(etag) = etag.filter(|value| is_strong_etag(value)) {
-            let mut header =
-                HeaderValue::from_str(&etag).map_err(|_| Error::Config("Gist ETag 无效".into()))?;
-            header.set_sensitive(true);
-            request = request.header(IF_MATCH, header);
-        }
         let response = self
             .http
             .send_response(request, "Gist 上传", cancel)
@@ -247,7 +221,7 @@ impl GistClient {
             if matches!(status, 409 | 412) {
                 return Err(Error::SyncConflict);
             }
-            if status == 400
+            if matches!(status, 400 | 422)
                 && let Ok(bytes) = read_body(response, "Gist 上传", 8 * 1024, cancel).await
             {
                 let reason = serde_json::from_slice::<Value>(&bytes)
@@ -288,18 +262,12 @@ impl GistClient {
                 status,
             });
         }
-        let etag = response
-            .headers()
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
         let bytes = read_body(response, "Gist 上传", JSON_BODY_LIMIT, cancel).await?;
         let root: Value = serde_json::from_slice(&bytes)
             .map_err(|_| Error::payload("Gist 上传", "响应不是有效 JSON"))?;
         let (updated_at, html_url) = metadata(&root, "Gist 上传")?;
         Ok(GistUpload {
             updated_at,
-            etag,
             html_url,
             file_name,
         })
@@ -343,11 +311,19 @@ impl GistClient {
         Ok(())
     }
 }
-/// If-Match 只能携带强 ETag（RFC 9110 要求强比较）；GitHub 返回弱 ETag（W/"..."），
-/// 且不支持对 PATCH 的条件请求，因此弱 ETag 不参与 If-Match。
-fn is_strong_etag(value: &str) -> bool {
-    let value = value.trim();
-    value.len() >= 2 && value.starts_with('"') && value.ends_with('"')
+fn watchlist_file(root: &Value) -> Result<Option<(&str, &Value)>> {
+    let files = root
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or_else(|| Error::payload("Gist 获取", "缺少文件列表"))?;
+    let mut matches = files
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(WATCHLIST_FILE));
+    let file = matches.next();
+    if matches.next().is_some() {
+        return Err(Error::payload("Gist 获取", "存在多个同名 watchlist.yaml"));
+    }
+    Ok(file.map(|(name, value)| (name.as_str(), value)))
 }
 fn metadata(root: &Value, operation: &str) -> Result<(String, Option<String>)> {
     let timestamp = root

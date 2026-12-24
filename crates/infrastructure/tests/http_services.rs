@@ -11,7 +11,7 @@ use soara_infrastructure::{
     gist::{GistClient, GistCredentials},
     http::HttpClient,
     ths::{HotPeriod, ThsClient, ThsEndpoints},
-    updater::{DownloadProgress, ReleaseAsset, UpdateChannel, UpdateEndpoints, Updater},
+    updater::{DownloadProgress, ReleaseAsset, UiVariant, UpdateChannel, UpdateEndpoints, Updater},
 };
 use std::{
     collections::BTreeMap,
@@ -493,14 +493,28 @@ async fn windows_http_uses_the_selected_interface_source_address() {
 
 #[tokio::test]
 async fn updater_stable_beta_and_stream_download_progress() {
+    let archives =
+        |tag: &str| {
+            ["windows", "linux", "macos"]
+            .into_iter()
+            .map(|platform| {
+                let arch = if platform == "macos" { "arm64" } else { "x86_64" };
+                let name = format!("SoarA-{platform}-ratatui-release-{tag}-{arch}.zip");
+                json!({"name": name, "browser_download_url": "https://example.invalid/update.zip"})
+            })
+            .collect::<Vec<_>>()
+        };
+    let stable = json!({"tag_name":"v0.0.7","assets": archives("v0.0.7")});
+    let newer_stable_without_package = json!({"tag_name":"v0.0.9","assets":[]});
     let releases = json!([
-        {"tag_name":"v0.0.7.beta8","prerelease":true},
-        {"tag_name":"v0.0.7.beta10","prerelease":true},
-        {"tag_name":"v0.0.8-beta.1","prerelease":true,"draft":true},
-        {"tag_name":"v0.0.7","prerelease":false}
+        {"tag_name":"v0.0.10-beta.1","draft":true,"assets": archives("v0.0.10-beta.1")},
+        newer_stable_without_package,
+        {"tag_name":"v0.0.8-beta.10","prerelease":true,"assets": archives("v0.0.8-beta.10")},
+        stable
     ]);
     let server = MockServer::start(vec![
-        Reply::json(json!({"tag_name":"v0.0.7","assets":[]})),
+        Reply::json(newer_stable_without_package),
+        Reply::json(releases.clone()),
         Reply::json(releases),
         Reply::bytes(b"abcdef"),
     ])
@@ -515,7 +529,12 @@ async fn updater_stable_beta_and_stream_download_progress() {
     let token = CancellationToken::new();
     assert_eq!(
         updater
-            .check("0.0.7.beta7", UpdateChannel::Stable, &token)
+            .check(
+                "0.0.7.beta7",
+                UpdateChannel::Stable,
+                UiVariant::Ratatui,
+                &token
+            )
             .await
             .unwrap()
             .unwrap()
@@ -524,12 +543,17 @@ async fn updater_stable_beta_and_stream_download_progress() {
     );
     assert_eq!(
         updater
-            .check("0.0.7.beta7", UpdateChannel::Beta, &token)
+            .check(
+                "0.0.7.beta7",
+                UpdateChannel::Beta,
+                UiVariant::Ratatui,
+                &token
+            )
             .await
             .unwrap()
             .unwrap()
             .tag_name,
-        "v0.0.7"
+        "v0.0.8-beta.10"
     );
     let directory = tempfile::tempdir().unwrap();
     let asset = ReleaseAsset {
@@ -545,7 +569,13 @@ async fn updater_stable_beta_and_stream_download_progress() {
     assert_eq!(tokio::fs::read(result.path).await.unwrap(), b"abcdef");
     assert_eq!(receiver.borrow().bytes_received, 6);
     assert_eq!(receiver.borrow().bytes_total, Some(6));
-    assert_eq!(server.finish().await.len(), 3);
+    let paths: Vec<_> = server
+        .finish()
+        .await
+        .into_iter()
+        .map(|request| request.target)
+        .collect();
+    assert_eq!(paths, ["/latest", "/releases", "/releases", "/asset"]);
 }
 
 #[tokio::test]
@@ -649,6 +679,9 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
                 json!({"updated_at":"2026-12-08T01:02:03Z","files":{"WATCHLIST.YAML":{"truncated":true,"raw_url":raw}}}),
             ),
             Reply::bytes(b"version: 1\nstocks:\n  - security: 'tdx:main:1:600519'\n"),
+            Reply::json(
+                json!({"updated_at":"2026-12-08T01:02:03Z","files":{"WATCHLIST.YAML":{"truncated":true,"raw_url":raw}}}),
+            ),
             Reply::json(json!({"updated_at":"2026-12-08T02:03:04Z"})),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -681,11 +714,13 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
         "Bearer fixture-token"
     );
     assert!(!calls[1].headers.contains_key("authorization"));
-    assert_eq!(calls[2].method, "PATCH");
-    let body: Value = serde_json::from_slice(&calls[2].body).unwrap();
+    assert_eq!(calls[2].method, "GET");
+    assert_eq!(calls[3].method, "PATCH");
+    assert!(!calls[3].headers.contains_key("if-match"));
+    let body: Value = serde_json::from_slice(&calls[3].body).unwrap();
     assert_eq!(body.as_object().unwrap().len(), 1);
     assert!(
-        body["files"]["watchlist.yaml"]["content"]
+        body["files"]["WATCHLIST.YAML"]["content"]
             .as_str()
             .unwrap()
             .contains("tdx:main:1:600519")
@@ -693,10 +728,10 @@ async fn gist_get_patch_revision_and_truncated_raw_never_sends_token_to_raw() {
 }
 
 #[tokio::test]
-async fn gist_upload_reuses_the_remote_file_name_case() {
+async fn gist_upload_with_baseline_reuses_remote_case_without_conditional_patch() {
     let mut fetch = Reply::json(json!({
         "updated_at": "2026-12-08T01:02:03Z",
-        "files": {"Watchlist.YAML": {"content": "version: 1\nstocks: []\n"}}
+        "files": {"Watchlist.YAML": {"content": ""}}
     }));
     fetch
         .headers
@@ -710,7 +745,6 @@ async fn gist_upload_reuses_the_remote_file_name_case() {
             &credentials,
             "version: 1\nstocks: []",
             Some("2026-12-08T01:02:03Z"),
-            None,
             &CancellationToken::new(),
         )
         .await
@@ -719,34 +753,26 @@ async fn gist_upload_reuses_the_remote_file_name_case() {
     let calls = server.finish().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].method, "PATCH");
-    assert_eq!(
-        calls[1].headers.get("if-match").map(String::as_str),
-        Some("\"fixture-etag\"")
-    );
+    assert!(!calls[1].headers.contains_key("if-match"));
     let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
     assert!(body["files"].get("Watchlist.YAML").is_some());
     assert!(body["files"].get("watchlist.yaml").is_none());
 }
 
 #[tokio::test]
-async fn gist_upload_skips_weak_etag_if_match() {
-    let mut fetch = Reply::json(json!({
+async fn gist_first_upload_can_add_watchlist_to_an_existing_gist() {
+    let fetch = Reply::json(json!({
         "updated_at": "2026-12-08T01:02:03Z",
-        "files": {"watchlist.yaml": {"content": "version: 1\nstocks: []\n"}}
+        "files": {"notes.txt": {"content": "unrelated"}}
     }));
-    fetch
-        .headers
-        .push(("ETag".into(), "W/\"weak-etag\"".into()));
     let patch = Reply::json(json!({"updated_at": "2026-12-08T02:03:04Z"}));
     let server = MockServer::start(vec![fetch, patch]).await;
     let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
     let credentials = GistCredentials::new("fixture-id", "fixture-token").unwrap();
     client
-        .upload_if_unchanged(
+        .upload(
             &credentials,
             "version: 1\nstocks: []",
-            Some("2026-12-08T01:02:03Z"),
-            Some("W/\"weak-etag\""),
             &CancellationToken::new(),
         )
         .await
@@ -754,7 +780,9 @@ async fn gist_upload_skips_weak_etag_if_match() {
     let calls = server.finish().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].method, "PATCH");
-    assert!(!calls[1].headers.contains_key("if-match"));
+    let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert_eq!(body["files"].as_object().unwrap().len(), 1);
+    assert!(body["files"]["watchlist.yaml"]["content"].is_string());
 }
 
 #[tokio::test]
@@ -768,100 +796,51 @@ async fn gist_conflict_and_http_failure_do_not_expose_remote_body() {
                 &credentials,
                 "version: 1\nstocks: []",
                 Some("2026-12-08T01:00:00Z"),
-                None,
                 &CancellationToken::new()
             )
             .await,
         Err(Error::SyncConflict)
     ));
     assert_eq!(server.finish().await.len(), 1);
-    let mut reply = Reply::json(
-        json!({"message":"Validation Failed","errors":[{"message":"fixture-token private remote content"}]}),
-    );
-    reply.status = 400;
-    let server = MockServer::start(vec![reply]).await;
-    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
-    let error = client
-        .upload(
-            &credentials,
-            "version: 1\nstocks: []",
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("400"));
-    assert!(error.to_string().contains("参数校验失败"));
-    assert!(!error.to_string().contains("fixture-token"));
-    assert!(!error.to_string().contains("private remote content"));
-    server.finish().await;
-
-    let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
-    reply.status = 400;
-    let server = MockServer::start(vec![reply]).await;
-    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
-    let error = client
-        .upload(
-            &credentials,
-            "version: 1\nstocks: []",
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("400"));
-    assert!(!error.to_string().contains("fixture-token"));
-    assert!(!error.to_string().contains("private remote content"));
-    server.finish().await;
-
-    let mut reply = Reply::bytes(b"{}");
-    reply.status = 400;
-    reply.content_length = Some(16 * 1024);
-    let server = MockServer::start(vec![reply]).await;
-    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
-    let error = client
-        .upload(
-            &credentials,
-            "version: 1\nstocks: []",
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("400"));
-    assert!(!error.to_string().contains("{}"));
-    server.finish().await;
-
-    let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
-    reply.status = 400;
-    let server = MockServer::start(vec![reply]).await;
-    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
-    let error = client
-        .upload(
-            &credentials,
-            "version: 1\nstocks: []",
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("400"));
-    assert!(!error.to_string().contains("fixture-token"));
-    assert!(!error.to_string().contains("private remote content"));
-    server.finish().await;
-
-    let mut reply = Reply::bytes(b"{}");
-    reply.status = 400;
-    reply.content_length = Some(16 * 1024);
-    let server = MockServer::start(vec![reply]).await;
-    let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
-    let error = client
-        .upload(
-            &credentials,
-            "version: 1\nstocks: []",
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("400"));
-    assert!(!error.to_string().contains("{}"));
-    server.finish().await;
+    let validation = json!({
+        "message": "Validation Failed",
+        "errors": [{"field": "files", "message": "fixture-token private remote content"}]
+    });
+    let mut oversized = Reply::bytes(b"{}");
+    oversized.content_length = Some(16 * 1024);
+    for (status, mut reply, validation_error) in [
+        (400, Reply::json(validation.clone()), true),
+        (422, Reply::json(validation), true),
+        (
+            400,
+            Reply::json(json!({"message":"fixture-token private remote content"})),
+            false,
+        ),
+        (400, oversized, false),
+    ] {
+        reply.status = status;
+        let server = MockServer::start(vec![
+            Reply::json(json!({"updated_at":"2026-12-08T02:00:00Z","files":{"watchlist.yaml":{}}})),
+            reply,
+        ])
+        .await;
+        let client = GistClient::with_api_base(http(), server.base.clone()).unwrap();
+        let error = client
+            .upload(
+                &credentials,
+                "version: 1\nstocks: []",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&status.to_string()));
+        assert_eq!(error.contains("参数校验失败"), validation_error);
+        assert!(!error.contains("fixture-token"));
+        assert!(!error.contains("private remote content"));
+        assert!(!error.contains("{}"));
+        assert_eq!(server.finish().await.len(), 2);
+    }
 
     let mut reply = Reply::json(json!({"message":"fixture-token private remote content"}));
     reply.status = 403;

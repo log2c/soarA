@@ -93,7 +93,7 @@ GPUI Kit 版启动时会按应用状态分别打开悬浮行情、大盘行情�
 
 ### 应用内更新
 
-启用自动更新后，两种版本都会检查、下载、安装并重启，且只使用同一 UI 变体的发布包。手动检查发现新版本时，可在更新界面选择直连或国内加速；下载可取消，安装失败时保留下载包。
+启用自动更新后，两种版本都会检查、下载、安装并重启。检查只在有当前系统、架构和 UI 变体对应更新包的版本中选择，不会切换 UI 或降级。手动检查发现新版本时，可在更新界面选择直连或国内加速；下载可取消，安装失败时保留下载包。
 
 | UI 变体 | 更新进度 | 更新后启动方式 |
 |---|---|---|
@@ -107,9 +107,9 @@ Linux 自动重启需要图形会话和 `alacritty`、`kitty`、`foot`、`xterm`
 `bash scripts/install.sh --from <本地 ZIP>` 可将手动下载的 macOS 或 Linux 包安装到默认目录并创建 `soara` 命令。远程安装默认获取 Ratatui 变体；macOS arm64 也可通过 `--variant gpui-kit` 获取 GPUI Kit 包。Linux 仅支持 Ratatui；Windows 请直接运行对应 ZIP 中的可执行文件。
 
 ```sh
-bash scripts/install.sh --tag v0.0.3-beta.4 --variant ratatui
-bash scripts/install.sh --tag v0.0.3-beta.4 --variant gpui-kit
-bash scripts/install.sh --from SoarA-linux-ratatui-release-v0.0.3-beta.4-x86_64.zip
+bash scripts/install.sh --tag v0.0.3-beta.5 --variant ratatui
+bash scripts/install.sh --tag v0.0.3-beta.5 --variant gpui-kit
+bash scripts/install.sh --from SoarA-linux-ratatui-release-v0.0.3-beta.5-x86_64.zip
 ```
 
 默认路径：macOS 应用位于 `~/Applications/SoarA.app`，Linux 位于 `~/.local/share/soarA/SoarA`；命令安装到 PATH 中第一个可写目录（如 `/opt/homebrew/bin` 或 `~/.local/bin`）。安装完成后在终端直接输入 `soara` 即可运行；GPUI Kit 应用也可从 macOS 应用包 / Windows 可执行文件启动以显示原生窗口。
@@ -154,7 +154,7 @@ macOS Ratatui 也可在本机打包为 x86_64：`bash scripts/package-macos.sh x
 - 自选：`~/.soarA/watchlist.yaml`，包含自选、分组与成本。
 - 日志：Windows `%LOCALAPPDATA%/soarA/logs`，macOS `~/Library/Logs/soarA`，Linux `~/.local/share/soarA/logs`。
 - 隔离运行：`--data-dir <目录>` 下的 `config/config.toml`、`data/watchlist.yaml` 与 `logs/`。
-- Gist 同步只传输 `watchlist.yaml`；旧 `data.yaml` 通过 `--import-legacy` 显式导入，见 [旧数据导入](docs/migration.md)。
+- Gist 同步只传输 `watchlist.yaml`。上传时沿用已有远端文件名的大小写，不改动 Gist 中的其他文件；旧 `data.yaml` 通过 `--import-legacy` 显式导入，见 [旧数据导入](docs/migration.md)。
 
 ## 工程结构
 

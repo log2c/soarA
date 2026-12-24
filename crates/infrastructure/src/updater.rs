@@ -318,7 +318,7 @@ impl ReleaseInfo {
     ) -> Option<&ReleaseAsset> {
         self.assets
             .iter()
-            .find(|asset| asset_matches(asset, platform, architecture, ui_variant))
+            .find(|asset| asset_matches(asset, &self.tag_name, platform, architecture, ui_variant))
     }
 }
 
@@ -370,6 +370,7 @@ fn supported_asset_target(
 
 fn asset_matches(
     asset: &ReleaseAsset,
+    release_tag: &str,
     platform: DesktopPlatform,
     architecture: Architecture,
     ui_variant: UiVariant,
@@ -403,6 +404,7 @@ fn asset_matches(
         return false;
     };
     !tag.is_empty()
+        && tag.eq_ignore_ascii_case(release_tag)
         && !name.contains("checksum")
         && !name.contains("sha256")
         && !name.contains("symbols")
@@ -742,16 +744,42 @@ impl Updater {
         &self,
         current_version: &str,
         channel: UpdateChannel,
+        ui_variant: UiVariant,
         cancel: &CancellationToken,
     ) -> Result<Option<ReleaseInfo>> {
         let current = ReleaseVersion::parse(current_version)
             .ok_or_else(|| Error::Config("本地版本格式无效".into()))?;
-        let url = match channel {
-            UpdateChannel::Stable => self.endpoints.latest.clone(),
-            UpdateChannel::Beta => self.endpoints.releases.clone(),
-        };
+        let matches_target =
+            |release: &ReleaseInfo| release.platform_asset_for(ui_variant).is_some();
+        if channel == UpdateChannel::Stable {
+            let latest = self
+                .fetch_releases(&self.endpoints.latest, false, cancel)
+                .await?;
+            let Some(release) = latest.into_iter().next() else {
+                return Ok(None);
+            };
+            if candidate_version(&release, channel, &current).is_none() {
+                return Ok(None);
+            }
+            if matches_target(&release) {
+                return Ok(Some(release));
+            }
+            // A stable release for a different target must not hide a compatible stable update.
+        }
+        let releases = self
+            .fetch_releases(&self.endpoints.releases, true, cancel)
+            .await?;
+        Ok(select_release(releases, channel, &current, matches_target))
+    }
+
+    async fn fetch_releases(
+        &self,
+        url: &Url,
+        list: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ReleaseInfo>> {
         let mut last_error = None;
-        for (index, candidate) in check_candidates(&url).into_iter().enumerate() {
+        for (index, candidate) in check_candidates(url).into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(Error::Canceled);
             }
@@ -765,22 +793,20 @@ impl Updater {
                 } else {
                     CHECK_TIMEOUT + Duration::from_secs(5)
                 });
-            let value: serde_json::Value = match self.http.json(builder, "更新检查", cancel).await
-            {
-                Ok(value) => value,
-                Err(Error::HttpStatus { status: 404, .. }) => return Ok(None),
+            let result = if list {
+                self.http.json(builder, "更新检查", cancel).await
+            } else {
+                self.http
+                    .json(builder, "更新检查", cancel)
+                    .await
+                    .map(|release| vec![release])
+            };
+            match result {
+                Ok(releases) => return Ok(releases),
+                Err(Error::HttpStatus { status: 404, .. }) if !list => return Ok(Vec::new()),
                 Err(Error::Canceled) => return Err(Error::Canceled),
                 Err(error) => {
                     tracing::debug!(%error, source = %candidate, "update check source failed");
-                    last_error = Some(error);
-                    continue;
-                }
-            };
-            // 普通响应但格式不符（例如加速节点返回了错误页 JSON）时换下一个来源。
-            match select_release(value, channel, &current) {
-                Ok(release) => return Ok(release),
-                Err(error) => {
-                    tracing::debug!(%error, source = %candidate, "update payload rejected");
                     last_error = Some(error);
                 }
             }
@@ -928,36 +954,32 @@ impl Updater {
         accelerated_url(url)
     }
 }
-/// 把 GitHub 响应解析成候选发布，并按渠道挑选最新且高于本地的版本。
-fn select_release(
-    value: serde_json::Value,
+fn candidate_version(
+    release: &ReleaseInfo,
     channel: UpdateChannel,
     current: &ReleaseVersion,
-) -> Result<Option<ReleaseInfo>> {
-    let releases: Vec<ReleaseInfo> = if channel == UpdateChannel::Beta {
-        serde_json::from_value(value).map_err(|_| Error::payload("更新检查", "发布列表格式无效"))?
-    } else {
-        vec![
-            serde_json::from_value(value)
-                .map_err(|_| Error::payload("更新检查", "发布信息格式无效"))?,
-        ]
-    };
-    Ok(releases
+) -> Option<ReleaseVersion> {
+    let version = ReleaseVersion::parse(&release.tag_name)?;
+    (!release.draft
+        && &version > current
+        && (channel == UpdateChannel::Beta || !(release.prerelease || version.is_prerelease())))
+    .then_some(version)
+}
+
+fn select_release(
+    releases: Vec<ReleaseInfo>,
+    channel: UpdateChannel,
+    current: &ReleaseVersion,
+    matches_target: impl Fn(&ReleaseInfo) -> bool,
+) -> Option<ReleaseInfo> {
+    releases
         .into_iter()
-        .filter(|release| !release.draft && !release.tag_name.trim().is_empty())
         .filter_map(|release| {
-            let version = ReleaseVersion::parse(&release.tag_name)?;
-            if &version <= current
-                || (channel == UpdateChannel::Stable
-                    && (release.prerelease || version.is_prerelease()))
-            {
-                None
-            } else {
-                Some((version, release))
-            }
+            let version = candidate_version(&release, channel, current)?;
+            matches_target(&release).then_some((version, release))
         })
         .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, release)| release))
+        .map(|(_, release)| release)
 }
 
 fn validate_asset_name(name: &str) -> Result<()> {
@@ -1029,23 +1051,17 @@ mod tests {
                 "prerelease": true
             }
         ]);
-        let list: Vec<ReleaseInfo> = serde_json::from_value(value.clone()).unwrap();
+        let list: Vec<ReleaseInfo> = serde_json::from_value(value).unwrap();
         assert_eq!(list[0].tag_name, "v0.0.5");
         assert_eq!(list[0].body, "");
         assert!(list[0].assets.is_empty());
         assert!(!list[0].prerelease);
         assert_eq!(list[1].assets[0].size, 0);
         let current = ReleaseVersion::parse("1.0.0-beta.4").unwrap();
-        let selected = select_release(value.clone(), UpdateChannel::Beta, &current)
-            .unwrap()
+        let selected = select_release(list.clone(), UpdateChannel::Beta, &current, |_| true)
             .expect("beta channel accepts the newer prerelease");
         assert_eq!(selected.tag_name, "v1.0.0-beta.5");
-        // 稳定通道只接收单个发布对象；带 null 字段的老发布也不能解析失败。
-        assert!(
-            select_release(value[0].clone(), UpdateChannel::Stable, &current)
-                .unwrap()
-                .is_none()
-        );
+        assert!(select_release(list, UpdateChannel::Stable, &current, |_| true).is_none());
     }
 
     #[test]
@@ -1090,7 +1106,9 @@ mod tests {
     #[test]
     fn selects_exact_platform_architecture_and_ui_variant() {
         let release = ReleaseInfo {
+            tag_name: "v1.2.3".into(),
             assets: [
+                "SoarA-windows-gpui-kit-release-v1.2.2-x86_64.zip",
                 "SoarA-windows-gpui-kit-release-v1.2.3-x86_64.zip",
                 "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip",
                 "SoarA-windows-gpui-kit-release-v1.2.3-arm64.zip",
@@ -1210,6 +1228,7 @@ mod tests {
                 .is_none()
         );
         let wrong_os = ReleaseInfo {
+            tag_name: "v1.2.3".into(),
             assets: vec![ReleaseAsset {
                 name: "SoarA-macos-gpui-kit-release-v1.2.3-x86_64.zip".into(),
                 browser_download_url:
@@ -1304,6 +1323,7 @@ mod tests {
     #[test]
     fn does_not_fall_back_to_another_ui_variant() {
         let release = ReleaseInfo {
+            tag_name: "v1.2.3".into(),
             assets: vec![ReleaseAsset {
                 name: "SoarA-windows-ratatui-release-v1.2.3-x86_64.zip".into(),
                 browser_download_url:
@@ -1352,8 +1372,52 @@ mod tests {
     }
 
     #[test]
+    fn beta_picks_the_newest_release_with_the_requested_ui() {
+        let releases =
+            [("v1.3.0-beta.3", "ratatui"), ("v1.3.0-beta.2", "gpui-kit")].map(|(tag, variant)| {
+                ReleaseInfo {
+                    tag_name: tag.into(),
+                    prerelease: true,
+                    assets: vec![ReleaseAsset {
+                        name: format!("SoarA-macos-{variant}-release-{tag}-arm64.zip"),
+                        browser_download_url: "https://example.invalid/update.zip".into(),
+                        size: 1,
+                    }],
+                    ..Default::default()
+                }
+            });
+        for (ui, expected) in [
+            (UiVariant::Ratatui, "v1.3.0-beta.3"),
+            (UiVariant::GpuiKit, "v1.3.0-beta.2"),
+        ] {
+            let compatible = |release: &ReleaseInfo| {
+                release
+                    .asset_for_variant(DesktopPlatform::MacOs, Architecture::Arm64, ui)
+                    .is_some()
+            };
+            let selected = select_release(
+                releases.to_vec(),
+                UpdateChannel::Beta,
+                &ReleaseVersion::parse("1.2.0").unwrap(),
+                compatible,
+            );
+            assert_eq!(selected.unwrap().tag_name, expected);
+            assert!(
+                select_release(
+                    releases.to_vec(),
+                    UpdateChannel::Beta,
+                    &ReleaseVersion::parse(expected).unwrap(),
+                    compatible,
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn linux_ratatui_only_asset_never_matches_gpui_kit() {
         let release = ReleaseInfo {
+            tag_name: "v1.2.3".into(),
             assets: vec![ReleaseAsset {
                 name: "SoarA-linux-ratatui-release-v1.2.3-x86_64.zip".into(),
                 browser_download_url:

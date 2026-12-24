@@ -77,7 +77,7 @@ GPUI Kit 桌面操作：
 - 托盘左键切换悬浮窗；右键菜单包含显示/隐藏悬浮窗、隐藏/恢复全部窗口、大盘详情、打开设置、重新加载、重置窗口位置、打开数据/日志/配置目录、退出。关闭任意窗口只关闭该窗口且不退出进程，所有窗口关闭后仍驻留托盘；从托盘“退出”或应用层 `Quit` 结束进程。
 - 默认隐私热键 `Ctrl+Shift+H` 隐藏/恢复全部窗口，`Ctrl+Shift+Space` 遮挡期间临时窥视。`interaction.hotkey`、`interaction.market_breadth_hotkey`、`interaction.group_switch_hotkey_prefix` 等已有配置可注册全局热键；分组热键按当前可见分组（含可选“其它”“所有”）顺序映射 `F1`–`F10`。
 - 设置窗左侧导航来自应用快照：固定管理页、SoarA 当前 `SettingsSection` 列表和“关于 soarA”；普通字段/选项/多选/数字/颜色/密钥均按 schema 生成，应用层仍是校验和持久化的唯一入口。悬浮窗样式页在同一页内按“悬浮窗外观 / 显示列与顺序 / 交互与快捷键 / 分组与自选 / 图表与悬停”分组，包含完整悬浮窗外观（默认不透明度 50%）、显示列管理、交互与热键、分组显示行为和悬浮图表开关，不显示终端专用设置；快捷键字段点击后直接按下组合键录制并立即保存，Esc 取消，Backspace/Delete 清除，分组快捷键前缀通过按下修饰键组合录制。“恢复本节默认值”仅恢复当前 UI 组。自选股票页提供置顶/上移/下移/置底按钮，使用现有 `WatchMutation::Reorder` 调整自选顺序并点击“保存自选”写入。关于页提供检查更新、打开数据/日志目录、导出诊断和系统文件选择器导入旧版 `data.yaml`；选择器仅允许选一个文件，取消不发送导入命令，等待选择期间禁用重复打开。
-- macOS GPUI Kit 包通过 `Info.plist` 的 `LSUIElement` 以托盘应用启动，展示大盘/设置/图表/更新等常规窗口时由窗口协调器切换为 Regular 激活策略；Ratatui 包保持原有终端应用方式。Windows/macOS 托盘默认使用打包内的单色图标 `tray-runtime.png`（macOS 按模板图标随菜单栏深浅模式自动变色），自定义 `appearance.tray_icon_path` 仍按平台路径解析。
+- 从 Finder 打开 macOS GPUI Kit 包时，系统直接启动原生二进制，确保 AppKit 为状态栏图标分配空间。应用通过 `LSUIElement` 以托盘方式启动，展示大盘/设置/图表/更新等常规窗口时切换为 Regular 激活策略。macOS 使用打包的单色模板图标，Windows 使用彩色应用图标；自定义 `appearance.tray_icon_path` 仍按平台路径解析。Ratatui 保持原有终端应用方式，不创建系统托盘。
 
 “摸鱼伪装 / 简洁模式”是单个选择器：关闭、空白、top/ps、简洁模式。新配置默认关闭，只遮蔽行情首页；首页按 `h` 开关伪装。首页按住空格可临时显示真实行情；支持松开事件的终端会立即恢复；传统终端通常不发送松开事件，会在最后一次空格输入后约 800 毫秒恢复，按住时由键盘重复输入续期。设置等其他页面不被遮蔽。终端默认深色主题、实体蜡烛图，默认显示“名称、价格、涨跌幅、涨跌额、涨速、成本收益”列；主题可选自动、浅色、深色或自定义，显示列可配置默认文字色或涨跌颜色。
 
@@ -117,9 +117,9 @@ bash scripts/clean-local.sh --all  # 连 target/debug 一起删除
 
 ## 自动更新与重启
 
-服务组装层按编译 feature 选择 `UiVariant` 及 `UpdateLaunchMode`，前者限定发布资产，后者随 helper 元数据传递并控制重启。仅接受发布流程提供的五个平台/架构/变体组合。打包脚本通过 `--write-build-variant <临时文件>` 校验实际编译变体，Windows GUI 构建也不依赖标准输出；`--no-build` 同样校验。
+服务组装层按编译 feature 选择 `UiVariant` 及 `UpdateLaunchMode`，前者限定发布资产，后者随 helper 元数据传递并控制重启。先按渠道、当前版本、系统、架构和 UI 变体筛选，再选择最高的可更新版本；仅接受发布流程提供的五种组合，以及与发布标签一致的 ZIP 文件名。稳定渠道只选稳定版；Beta 渠道也允许更新的稳定版。没有兼容包时不下载或切换 UI。打包脚本通过 `--write-build-variant <临时文件>` 校验实际编译变体，Windows GUI 构建也不依赖标准输出；`--no-build` 同样校验。
 
-GPUI Kit 使用 myStocks 风格的独立更新窗口，显示下载 MB、百分比、速度、解压进度、取消和错误，安装后直接启动原生 UI。Ratatui 接收到更新可见状态时进入更新页，编辑未完成时延后切换且不会重复请求更新。macOS 两个变体均走包内启动器，分别选择直接执行或 Terminal.app；Windows 终端版创建新控制台并在入口重新绑定 `CONIN$`/`CONOUT$`，GPUI 保持直接启动。Linux 终端版通过已知终端模拟器传递独立 argv，由终端建立 PTY 和前台会话；缺少图形会话或支持的模拟器时，在旧进程退出前报错并保留下载包。
+GPUI Kit 使用 myStocks 风格的独立更新窗口，显示下载 MB、百分比、速度、解压进度、取消和错误，安装后直接启动原生 UI。Ratatui 接收到更新可见状态时进入更新页，编辑未完成时延后切换且不会重复请求更新。macOS 两种包的重启入口都为 `Contents/MacOS/SoarA`：GPUI Kit 的入口是原生二进制，Ratatui 的入口是打开 Terminal.app 的脚本。Windows 终端版创建新控制台并在入口重新绑定 `CONIN$`/`CONOUT$`，GPUI 保持直接启动。Linux 终端版通过已知终端模拟器传递独立 argv，由终端建立 PTY 和前台会话；缺少图形会话或支持的模拟器时，在旧进程退出前报错并保留下载包。
 
 安装和回滚重启共用同一启动路径。启动器短时间内失败会回滚；helper 失败原因写入安装目录旁的 `.soara-update-error.log`。600ms 早退检查仅用于捕获直接启动失败，不代表完整的 UI 就绪握手。macOS 安装以整个 `.app` 目录为单位替换；Windows 与 Linux 允许程序位于任意可写目录，安装时逐个替换发布包携带的文件（先备份旧文件），不重命名、不删除目录，也不会改动目录中的其他文件，启动失败时按原样回滚并保留 staging 与下载包。下载开始前会先用同一套校验确认当前目录可安装。
 
@@ -155,7 +155,7 @@ bash scripts/package-linux.sh x86_64
 
 推荐流程：提升版本后先推送分支，再用开发者账号推送 annotated 标签，由标签推送触发工作流（`resolve` 会校验标签与提交一致）。`create-release` 任务里的 `GITHUB_TOKEN` 属于 GitHub App，当构建提交不是分支最新提交且其后的提交改过 `.github/workflows/` 时，App 无法创建指向该提交的标签（会报 `refusing to allow a GitHub App to create or update workflow ... without workflows permission`）；因此不要依赖手动运行来补建标签，先推标签最稳妥。
 
-`rust-ci.yml` 会在 macOS arm64 与 Windows x86_64 上分别构建 Ratatui 默认 feature 和 GPUI Kit 的 `--no-default-features --features ui-gpui-kit` 版本；Ratatui 业务与终端 UI 回归测试仍在原目标上执行。`release-build.yml` 对同一提交构建五个发布组合：Ratatui macOS arm64、Windows x86_64、Linux x86_64，以及 GPUI Kit macOS arm64、Windows x86_64。macOS arm64 等托管 runner 容量紧张、常出现排队后无法分配机器，因此每个平台只占用一个 job：macOS 与 Windows 在同一 job 里依次构建并打包 Ratatui 与 GPUI Kit（打包脚本自行构建并校验变体），Linux 只打包 Ratatui。若某个平台 job 仍因排队失败，可在该运行上 “Re-run failed jobs”，`create-release` 会在全部成功后继续发布。发布附件必须严格为以下五个名字（`<tag>` 例如 `v0.0.3-beta.4`）：
+`rust-ci.yml` 会在 macOS arm64 与 Windows x86_64 上分别构建 Ratatui 默认 feature 和 GPUI Kit 的 `--no-default-features --features ui-gpui-kit` 版本；Ratatui 业务与终端 UI 回归测试仍在原目标上执行。`release-build.yml` 对同一提交构建五个发布组合：Ratatui macOS arm64、Windows x86_64、Linux x86_64，以及 GPUI Kit macOS arm64、Windows x86_64。macOS arm64 等托管 runner 容量紧张、常出现排队后无法分配机器，因此每个平台只占用一个 job：macOS 与 Windows 在同一 job 里依次构建并打包 Ratatui 与 GPUI Kit（打包脚本自行构建并校验变体），Linux 只打包 Ratatui。若某个平台 job 仍因排队失败，可在该运行上 “Re-run failed jobs”，`create-release` 会在全部成功后继续发布。发布附件必须严格为以下五个名字（`<tag>` 例如 `v0.0.3-beta.5`）：
 
 - `SoarA-linux-ratatui-release-<tag>-x86_64.zip`
 - `SoarA-macos-ratatui-release-<tag>-arm64.zip`

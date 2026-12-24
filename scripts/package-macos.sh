@@ -62,16 +62,17 @@ fi
 STAGING_DIR="$(mktemp -d "$PACKAGE_ROOT/macos-$CPU_ARCH-XXXXXX")"
 BUNDLE="$STAGING_DIR/SoarA.app"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
-# current_exe() must remain a real binary inside the bundle: it is copied as
-# the detached update helper. The updater restarts Contents/MacOS/SoarA; that
-# launcher routes Ratatui to Terminal and starts GPUI Kit directly.
-cp "$EXECUTABLE" "$BUNDLE/Contents/MacOS/soara-bin"
-python3 -I - "$BUNDLE/Contents/MacOS/SoarA" "$VARIANT" <<'PY'
-import pathlib, sys
-script = r'''#!/bin/bash
+ENTRY_POINT="$BUNDLE/Contents/MacOS/SoarA"
+if [[ "$VARIANT" == gpui-kit ]]; then
+  # LaunchServices must launch the GPUI binary itself to lay out the status item.
+  cp "$EXECUTABLE" "$ENTRY_POINT"
+else
+  # Keep a real executable for current_exe() and the detached update helper.
+  cp "$EXECUTABLE" "$BUNDLE/Contents/MacOS/soara-bin"
+  cat > "$ENTRY_POINT" <<'LAUNCHER'
+#!/bin/bash
 set -euo pipefail
 BINARY="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/soara-bin"
-APP_VARIANT='__VARIANT__'
 
 # Helpers and noninteractive CLI operations must never open Terminal.
 if [[ "${1:-}" == --apply-update ]]; then
@@ -83,10 +84,6 @@ for argument in "$@"; do
   esac
 done
 
-# GPUI Kit is an app UI and launches directly; Ratatui needs a terminal.
-if [[ "$APP_VARIANT" == gpui-kit ]]; then
-  exec "$BINARY" "$@"
-fi
 if [[ -t 0 && -t 1 ]]; then
   exec "$BINARY" "$@"
 fi
@@ -106,10 +103,11 @@ on run argv
     end tell
 end run
 APPLESCRIPT
-'''
-pathlib.Path(sys.argv[1]).write_text(script.replace('__VARIANT__', sys.argv[2]))
-PY
-chmod 755 "$BUNDLE/Contents/MacOS/SoarA" "$BUNDLE/Contents/MacOS/soara-bin"
+LAUNCHER
+  chmod 755 "$BUNDLE/Contents/MacOS/soara-bin"
+  codesign --force --sign - "$BUNDLE/Contents/MacOS/soara-bin"
+fi
+chmod 755 "$ENTRY_POINT"
 cp "$PROJECT_ROOT/LICENSE" "$BUNDLE/Contents/Resources/LICENSE"
 cp "$PROJECT_ROOT/crates/tdx/LICENSE" "$BUNDLE/Contents/Resources/gotdx-LICENSE.txt"
 cp "$PROJECT_ROOT/assets/icons/icon-runtime.png" "$BUNDLE/Contents/Resources/icon-runtime.png"
@@ -143,7 +141,6 @@ with open(sys.argv[1], 'wb') as stream:
     plistlib.dump(metadata,stream)
 PY
 plutil -lint "$BUNDLE/Contents/Info.plist"
-codesign --force --sign - "$BUNDLE/Contents/MacOS/soara-bin"
 codesign --force --sign - "$BUNDLE"
 codesign --verify --deep --strict "$BUNDLE"
 RELEASE_LABEL="${SOARA_TAG:-v${WORKSPACE_VERSION}}"

@@ -5537,7 +5537,7 @@ async fn manual_update_check_reports_latest_version_as_notice() {
     .await;
     let notice = snapshot.settings.notice.as_ref().unwrap();
     assert!(!notice.is_error);
-    assert_eq!(notice.message, "当前已是最新版本");
+    assert_eq!(notice.message, "当前未发现适用于此版本的更新包");
     assert_eq!(mock.count(|call| matches!(call, Call::CheckUpdate)), 1);
     stop(bridge, task).await;
 }

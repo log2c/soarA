@@ -749,8 +749,8 @@ fn remove_staging_directory(staged: &Path) {
 
 #[cfg(target_os = "macos")]
 fn confirm_macos_launcher_started(child: &mut Child) -> Result<()> {
-    // The packaged launcher selects Terminal.app for Ratatui and direct exec
-    // for GPUI. Preserve that behavior and catch a failed script handoff.
+    // Ratatui hands off to Terminal.app; GPUI starts directly. Catch early
+    // failures in either path before discarding the rollback copy.
     confirm_launcher_started(child, "macOS launcher")
 }
 

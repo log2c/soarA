@@ -3434,10 +3434,11 @@ impl Runtime {
                     }
                     Ok(None) => {
                         self.state.update.available = false;
+                        self.update_release = None;
                         if manual {
-                            self.settings_notice("当前已是最新版本".into(), false);
+                            self.settings_notice("当前未发现适用于此版本的更新包".into(), false);
                         } else {
-                            self.state.settings.status = "当前已是最新版本".into();
+                            self.state.settings.status = "当前未发现适用于此版本的更新包".into();
                         }
                     }
                     Err(error) => {

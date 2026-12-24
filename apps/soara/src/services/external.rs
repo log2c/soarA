@@ -2,7 +2,7 @@ use super::*;
 use soara_infrastructure::{
     diagnostics::{self, LogHealth},
     gist::GistCredentials,
-    updater::{self, ReleaseAsset, UpdateChannel},
+    updater::{self, UpdateChannel},
 };
 use tokio::sync::watch;
 
@@ -52,17 +52,10 @@ impl Services {
                 (!config.sync.gist_remote_updated_at.is_empty())
                     .then_some(config.sync.gist_remote_updated_at.as_str())
             });
-        let etag = baseline.as_ref().and_then(|value| value.etag.as_deref());
         let uploaded = self
             .network()?
             .gist
-            .upload_if_unchanged(
-                &credentials,
-                &content,
-                expected,
-                etag,
-                &self.request_cancel(),
-            )
+            .upload_if_unchanged(&credentials, &content, expected, &self.request_cancel())
             .await
             .map_err(mapping::infrastructure_error)?;
         self.ensure_generation(generation)?;
@@ -77,7 +70,6 @@ impl Services {
         let remote = GistSnapshot {
             content: content.clone(),
             updated_at: uploaded.updated_at.clone(),
-            etag: uploaded.etag,
             html_url: uploaded.html_url,
             file_name: uploaded.file_name,
         };
@@ -91,6 +83,10 @@ impl Services {
     pub(super) async fn find_update(&self, beta: bool) -> ServiceResult<Option<UpdateRelease>> {
         self.ensure_running()?;
         let generation = self.generation();
+        #[cfg(feature = "ui-gpui-kit")]
+        let ui_variant = updater::UiVariant::GpuiKit;
+        #[cfg(not(feature = "ui-gpui-kit"))]
+        let ui_variant = updater::UiVariant::Ratatui;
         let release = self
             .network()?
             .updater
@@ -101,6 +97,7 @@ impl Services {
                 } else {
                     UpdateChannel::Stable
                 },
+                ui_variant,
                 &self.request_cancel(),
             )
             .await
@@ -109,10 +106,6 @@ impl Services {
         let Some(release) = release else {
             return Ok(None);
         };
-        #[cfg(feature = "ui-gpui-kit")]
-        let ui_variant = updater::UiVariant::GpuiKit;
-        #[cfg(not(feature = "ui-gpui-kit"))]
-        let ui_variant = updater::UiVariant::Ratatui;
         let asset = release
             .platform_asset_for(ui_variant)
             .cloned()
@@ -157,11 +150,7 @@ impl Services {
                 asset.name == release.filename && asset.browser_download_url == release.download_url
             })
             .cloned()
-            .unwrap_or_else(|| ReleaseAsset {
-                name: release.filename.clone(),
-                browser_download_url: release.download_url.clone(),
-                size: 0,
-            });
+            .ok_or_else(|| ServiceError::new("更新包未通过当前版本检查，请重新检查更新"))?;
         let updater = self.network()?.updater;
         let directory = self.inner.paths.downloads_dir.clone();
         let request_cancel = self.request_cancel();
