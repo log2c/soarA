@@ -183,7 +183,19 @@ Linux 不发布 GPUI Kit。`scripts/release.sh` 仅接受这五个非空 ZIP，�
 - 验证真实网络报价、分时/五日与日/周/月 K 线、量能、均线图例、成本线及无数据/断网提示。
 - 验证返回与退出、退出后终端回显和光标恢复；`--settings`/`--market` 直接进入对应页面。
 
-截图必须来自当前构建在真实终端内的运行结果，使用 `--data-dir` 隔离配置与公开证券演示自选，在线获取报价和图表；不要使用用户凭据、私有持仓或人工填充行情。终端截图以 `docs/screenshots/terminal-*.png` 命名。
+README 截图使用同一个离线示例运行 Ratatui 或 GPUI Kit，使用指定标的和固定模拟行情，不访问网络、用户配置或自选文件。它不替代上面的真实行情验收。
+
+```sh
+# 终端版：不传页面参数查看自选；也可指定 market、timeline 或 daily。
+cargo run -p soara --example readme_demo --locked
+cargo run -p soara --example readme_demo --locked -- market
+
+# 桌面版同样支持这些页面参数。
+cargo run -p soara --example readme_demo --locked --no-default-features --features ui-gpui-kit
+cargo run -p soara --example readme_demo --locked --no-default-features --features ui-gpui-kit -- market
+```
+
+终端示例关闭边框，截取内容区域即可；大盘建议至少 128 列、36 行。终端日 K 可按 `a` 显示均线，按 `Ctrl+Q` 退出；桌面版从托盘退出。将图片保存到 `docs/screenshots/`，并检查 README 的图片链接。
 
 ## GPUI Kit 桌面验收
 
